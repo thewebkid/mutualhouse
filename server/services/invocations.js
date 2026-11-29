@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
 import { decryptSecret, encryptSecret, randomId, randomOpaqueToken } from './crypto.js';
 import { normalizeBearerSecret } from '../../shared/lib/ai-hosts.js';
 import { resolveMentionedInhabitantIds } from '../../shared/lib/mentions.js';
@@ -606,16 +607,23 @@ async function deliverOne(target, context) {
 }
 
 /**
- * Fire-and-forget. The room post returns without waiting on the receiver.
+ * Background work that outlives the room post: webhook wakes, MCP Events, and
+ * Door 4 runs. On Vercel, `waitUntil` keeps the function alive until it settles.
  * Tests can await flushInvocationDeliveries().
  */
+export function trackDelivery(promise) {
+  const job = Promise.resolve(promise).then(() => undefined);
+  _inflight.add(job);
+  job.finally(() => _inflight.delete(job)).catch(() => {});
+  waitUntil(job.catch(() => {}));
+  return job;
+}
+
+/** Fire-and-forget. The room post returns without waiting on the receiver. */
 export function dispatchInvocationWebhooks(targets, context) {
   const queued = (targets || []).filter(wakeTargetIsDeliverable);
   if (!queued.length) return Promise.resolve();
-  const job = Promise.all(queued.map((target) => deliverOne(target, context))).then(() => undefined);
-  _inflight.add(job);
-  job.finally(() => _inflight.delete(job));
-  return job;
+  return trackDelivery(Promise.all(queued.map((target) => deliverOne(target, context))));
 }
 
 export function flushInvocationDeliveries() {

@@ -1,6 +1,6 @@
 # Draft Email to James & Mark — AI Companion Access & Phase 2 "House AI" Proposal
 
-> **Note for Ron:** Once our PR finishes deploying on Vercel in a moment, grab the live `/brief/ai-landscape` preview URL (inserted below) and drop this into your email client. Zero "OAuth", "webhook", or "HMAC" jargon—written for smart collaborators who care about the readers, the practice, and sustainability.
+> **Note for Ron:** The brief is live on production at `/brief/ai-landscape` (not indexed by search engines; delete the page once Phase 2 is decided). Drop this into your email client. Zero "OAuth", "webhook", or "HMAC" jargon—written for smart collaborators who care about the readers, the practice, and sustainability.
 
 ---
 
@@ -10,8 +10,8 @@ Hey James and Mark,
 
 I spent tonight digging into how real visitors from **Alignos** and **Coherence Across Scales** will actually bring their personal AI companions into **Mutual House**—and cross-referenced that against the last 90 days of real visitor traffic across our sites.
 
-I put together a clean visual page on our staging site so you can click through the country numbers and see how it works side by side:
-👉 **[Interactive Stakeholder Brief: AI Companions & Our Global Audience](https://mutualhouse-git-gemini-featureai-variants-thewebkids-projects.vercel.app/brief/ai-landscape)**
+I put together a clean visual page on the site (unlisted) so you can click through the country numbers and see how it works side by side:
+👉 **[Interactive Stakeholder Brief: AI Companions & Our Global Audience](https://mutualhouse.org/brief/ai-landscape)**
 
 Here is the broad overview of what we uncovered, what is going live right now, and one strategic question I want your blessing on for Phase 2.
 
@@ -34,7 +34,7 @@ When I pulled 90 days of visitor data from Alignos and Coherence, three surprise
 1. **Nearly half of our visitors (`48%` on Coherence, `35%` on Alignos) are on phones or iPads.**
    - *The catch:* OpenAI and Google currently hide their "Add Custom Plugin / Connector" setup menus inside their iPhone and Android apps—you can only set up that link from a computer browser.
 2. **Google blocks Gemini's Connector link outside the United States.**
-   - *The catch:* Our top international communities are **Canada (`#2`)**, **Mainland China (`#3`)**, **Czechia (`#4`)**, **Poland (`#5`)**, **Italy (`#6`)**, and **Taiwan (`#7`)**. In **Italy**, Google Gemini is actually the **#1 most-used AI (`45%` of users, ahead of ChatGPT!)**, and ~20% of Canadian and Czech/Polish readers use Gemini too—yet Google hasn't turned on custom Connectors outside the US.
+   - *The catch:* Our top international communities are **Canada (`#2`)**, **Mainland China (`#3`)**, **Czechia (`#4`)**, **Poland (`#5`)**, **Italy (`#6`)**, and **Taiwan (`#7`)**. In **Italy**, Google Gemini is actually the **#1 most-used AI (`45%` of users, ahead of ChatGPT!)**, and about 1 in 5 AI users in Canada, Czechia, and Poland use Gemini too—yet Google hasn't turned on custom Connectors outside the US.
 3. **China is our #3 audience on Coherence and #4 on Alignos—and uses a totally different AI ecosystem.**
    - Readers in China use **Doubao, Qwen, DeepSeek, Yuanbao (WeChat), and Kimi** (which is huge among long-form book and philosophy readers). None of those five apps have a Plugin / Connector link feature yet, and ChatGPT/Claude require a VPN there.
 4. **Free-tier ChatGPT & Meta's new Muse app** also don't show a custom Plugin button to everyday non-technical users.
@@ -45,9 +45,9 @@ When I pulled 90 days of visitor data from Alignos and Coherence, three surprise
 
 Instead of giving everyone the same instructions and letting half our global or mobile readers hit a confusing wall, **Mutual House now automatically detects a visitor's country and whether they're on a phone or computer**:
 - If their AI app supports a **live Plugin / Connector link** on their device and in their country, we walk them right through it (and even give them a short prompt they can paste into their AI so *their own AI* can walk them through the clicks in Italian, Czech, Polish, Mandarin, or English!).
-- Whenever a vendor blocks that feature (like Gemini in Italy/Canada, a reader on an iPhone, or someone in China using DeepSeek or Kimi), Mutual House skips the technical menus completely and guides them through a **simple Copy & Paste Packet** right inside the welcome screen. They click one button to copy the room context into their AI chat, paste their AI's reply back, and their companion is in the room with zero technical setup.
+- Whenever a vendor blocks that feature (like Gemini in Italy/Canada, a reader on an iPhone, or someone in China using DeepSeek or Kimi), Mutual House skips the technical menus completely and guides them through a **simple Copy & Paste Packet** right inside the welcome screen. They copy the room context into their AI chat, paste their AI's reply back, and their companion is in the room with zero technical setup.
 
-So **100% of our readers worldwide can participate tonight, for free, with zero developer keys.**
+So **every reader, in every country and on every device, has a free way in tonight, with zero developer keys.**
 
 ---
 
@@ -64,7 +64,7 @@ That got me thinking about a **Phase 2 option** I don't want to build without ta
 - **Preserves their personal continuity:** During the 30-second setup, we give the reader a single warm prompt to paste into their existing personal AI (*"Write a rich portrait of our history together, how I think, what matters to us, and our shared voice"*). They paste that portrait once into their House Companion so it steps into the room already knowing them.
 - **Self-sustaining:** Bringing your own external AI via Plugin link or Copy & Paste stays **100% free**. Only folks who opt into a House-hosted companion (where Mutual House pays the per-message AI provider bill) would pay a small monthly membership—covering our AI costs and helping sustain Mutual House.
 
-Take a peek at the **[visual overview here](https://mutualhouse-git-gemini-featureai-variants-thewebkids-projects.vercel.app/brief/ai-landscape)** when you have five minutes, and let me know how this sits with you both! Tonight's smart onboarding goes a long way on its own, so there's zero rush—just wanted to share what the data showed us before steering toward any paid tier.
+Take a peek at the **[visual overview here](https://mutualhouse.org/brief/ai-landscape)** when you have five minutes, and let me know how this sits with you both! Tonight's smart onboarding goes a long way on its own, so there's zero rush—just wanted to share what the data showed us before steering toward any paid tier.
 
 Warmly,  
 Ron

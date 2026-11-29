@@ -14,4 +14,5 @@ export const config: VercelConfig = {
       '/index.html'
     ),
   ],
+  headers: [routes.header('/brief/(.*)', [{ key: 'X-Robots-Tag', value: 'noindex, nofollow' }])],
 };

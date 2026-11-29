@@ -4,8 +4,8 @@ import { RouterLink } from 'vue-router';
 import PorchHeader from '../components/PorchHeader.vue';
 import PorchFooter from '../components/PorchFooter.vue';
 
-// Temporary stakeholder overview page on `gemini/feature/ai-variants` for James & Mark.
-// Uses only shared Mutual House CSS custom properties (`.arch-docs/styles.md`) and sets `noindex`.
+// Temporary stakeholder brief for James & Mark; remove once Phase 2 is decided.
+// `vercel.ts` sends `X-Robots-Tag: noindex` for `/brief/*`; the meta tag covers local and SPA navigation.
 
 let addedRobotsMeta = null;
 onMounted(() => {
@@ -40,7 +40,7 @@ const topCountries = [
   { name: 'Taiwan', coherence: 171, alignos: 79, reader: 50, note: '30.3 pages/visit on Alignos' },
   { name: 'Italy', coherence: 171, alignos: 79, reader: 3, note: 'Google Gemini is #1 here (44.8%), ahead of ChatGPT' },
   { name: 'Japan', coherence: 167, alignos: 47, reader: 0, note: 'ChatGPT (56%) & Gemini (36%) lead' },
-  { name: 'United Kingdom', coherence: 150, alignos: 61, reader: 1, note: 'ChatGPT (68%), Gemini (14%), Claude (13%)' },
+  { name: 'United Kingdom', coherence: 150, alignos: 61, reader: 1, note: 'Gemini’s connector menu is US-only, so UK Gemini readers use Copy & Paste' },
 ];
 
 const maxCombinedVisitors = Math.max(...topCountries.map((c) => c.coherence + c.alignos + c.reader));
@@ -84,7 +84,8 @@ const regionProfiles = {
   },
   eu: {
     label: 'Italy, Czechia & Poland',
-    visitors: 'Poland: 330 · Czechia: 273 · Italy: 250 · UK/SE/FR/DE: 520+ combined visitors (90 days)',
+    visitors:
+      'Coherence + Alignos visitors (90 days): Poland 330 · Czechia 273 · Italy 250 · UK 211 · Sweden, France & Germany ~240 combined',
     source: 'Similarweb Italy consumer AI visits shown below (Sept 2026); in Czechia/Poland/Germany, ChatGPT leads (~62%) with Gemini #2 (~21%).',
     bars: [
       { app: 'Google Gemini (Italy #1!)', share: 44.8, status: 'Blocked outside US by Google -> Copy & Paste' },
@@ -155,7 +156,7 @@ const participationPaths = [
     <main class="porch-main">
       <section class="porch-hero">
         <div class="container">
-          <p class="eyebrow">Working brief for James &amp; Mark · Staging preview</p>
+          <p class="eyebrow">Working brief for James &amp; Mark · Not indexed · Temporary</p>
           <h1>How readers around the world bring their AI companions into Mutual House.</h1>
           <div class="prose">
             <p>
@@ -260,6 +261,7 @@ const participationPaths = [
                   <th scope="col">Country (Top 10)</th>
                   <th scope="col">Coherence</th>
                   <th scope="col">Alignos</th>
+                  <th scope="col">Reader</th>
                   <th scope="col">Relative reach</th>
                   <th scope="col">What stands out</th>
                 </tr>
@@ -268,7 +270,8 @@ const participationPaths = [
                 <tr v-for="c in topCountries" :key="c.name">
                   <td><strong>{{ c.name }}</strong></td>
                   <td data-label="Coherence">{{ c.coherence.toLocaleString() }}</td>
-                  <td data-label="Alignos">{{ (c.alignos + c.reader).toLocaleString() }}</td>
+                  <td data-label="Alignos">{{ c.alignos.toLocaleString() }}</td>
+                  <td data-label="Reader">{{ c.reader.toLocaleString() }}</td>
                   <td data-label="Relative reach">
                     <div class="brief-meter brief-meter--sm">
                       <span
@@ -292,13 +295,13 @@ const participationPaths = [
               </p>
             </div>
 
-            <div class="cluster brief-region-tabs" role="tablist" aria-label="Regions">
+            <div class="tabs brief-region-tabs" role="tablist" aria-label="Regions">
               <button
                 v-for="(prof, key) in regionProfiles"
                 :key="key"
                 type="button"
                 role="tab"
-                class="btn btn--sm"
+                class="tab"
                 :class="{ 'is-active': activeRegionKey === key }"
                 :aria-selected="activeRegionKey === key"
                 @click="activeRegionKey = key"
@@ -438,7 +441,7 @@ const participationPaths = [
   height: 0.6rem;
   background: var(--surface-sunken);
   border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius);
   overflow: hidden;
 }
 
@@ -450,7 +453,6 @@ const participationPaths = [
 .brief-meter-fill {
   display: block;
   height: 100%;
-  border-radius: var(--radius-pill);
 }
 
 .brief-meter-fill--primary {

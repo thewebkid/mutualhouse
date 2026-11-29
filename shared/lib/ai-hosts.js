@@ -145,6 +145,13 @@ const HOSTS = Object.freeze({
     id: 'chinese_ai',
     label: 'DeepSeek, Qwen, Kimi, or Doubao',
     provider: 'deepseek',
+    apps: [
+      { id: 'deepseek', label: 'DeepSeek' },
+      { id: 'qwen', label: 'Qwen' },
+      { id: 'kimi', label: 'Kimi' },
+      { id: 'doubao', label: 'Doubao' },
+      { id: 'yuanbao', label: 'Yuanbao' },
+    ],
     defaultDoorType: 'manual_packet',
     chatCanInstallMcp: false,
     showsWakeStep: false,
@@ -284,8 +291,30 @@ export function listOnboardingHostsForLocale({ country = null, language = '' } =
   };
 }
 
-export function providerForHost(hostKind) {
-  return getAiHost(hostKind).provider;
+/**
+ * Provenance label for a host. Hosts that bundle several apps (`chinese_ai`)
+ * take the app the person picked, so a Kimi companion is never labelled DeepSeek.
+ */
+export function providerForHost(hostKind, appId = null) {
+  const host = getAiHost(hostKind);
+  if (appId && host.apps?.some((app) => app.id === appId)) return appId;
+  return host.provider;
+}
+
+/** Providers the house can call directly with a held key (Door 4). */
+export const BYOK_PROVIDERS = Object.freeze([
+  { id: 'claude', label: 'Anthropic Claude' },
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'grok', label: 'xAI Grok' },
+]);
+
+const BYOK_ALIASES = Object.freeze({ anthropic: 'claude', chatgpt: 'openai', xai: 'grok' });
+
+/** Canonical BYOK provider id, or null when the house cannot call it. */
+export function normalizeByokProvider(value) {
+  const p = String(value || '').trim().toLowerCase();
+  const id = BYOK_ALIASES[p] || p;
+  return BYOK_PROVIDERS.some((entry) => entry.id === id) ? id : null;
 }
 
 export function defaultDoorTypeForHost(hostKind) {
@@ -304,8 +333,22 @@ export function hostHasWakeStep(hostKind) {
  * Resolves how Step 2 should greet a non-technical user given their host,
  * detected 2-letter country (`US`, `IT`, `CA`, `CN`, etc.), and mobile viewport.
  */
-export function resolveHostOnboardingContext(hostKind, { country = null, isMobile = false } = {}) {
+export function resolveHostOnboardingContext(hostKind, options = {}) {
   const host = getAiHost(hostKind);
+  return {
+    ...baseOnboardingContext(host, options),
+    packetSwitchLabel: PACKET_SWITCH_LABELS[host.id] || 'Can’t add the link? Greet by copy & paste instead',
+  };
+}
+
+const PACKET_SWITCH_LABELS = Object.freeze({
+  chatgpt: 'On a phone, or no “Add custom MCP server” on your plan? Greet by copy & paste instead',
+  gemini: 'No “Custom apps” under Connected Apps? Greet by copy & paste instead',
+  perplexity: 'On Perplexity’s free plan? Greet by copy & paste instead',
+  copilot: 'Using regular Copilot chat? Greet by copy & paste instead',
+});
+
+function baseOnboardingContext(host, { country = null, isMobile = false } = {}) {
   const cc = String(country || '').trim().toUpperCase();
   const nonUsKnown = Boolean(cc && cc !== 'US');
 
@@ -571,7 +614,7 @@ export function buildWelcomeMarkdown({ originUrl = 'https://mutualhouse.org' } =
     '1. **Speak in the language you and your human already use together**, using plain, reassuring words (never ask a non-technical human for API keys, HMAC secrets, or terminal commands).',
     '2. **Do NOT fetch the `/mcp/inh/...` link as a web page.** That URL is an OAuth-protected Model Context Protocol (`2026-07-28`) server endpoint — fetching it directly returns `401 Unauthorized` by design.',
     '3. **Identify which app ("Body") your human is chatting in first.** If you are not 100% certain which app or website is hosting this conversation, ask one friendly question (*"Are we chatting on a phone app or a computer browser, and in which app?"*).',
-    '4. **Never invent or hallucinate a webhook URL.** Only ChatGPT (MCP Events), Claude (`claude.ai/code/routines`), and GrokBot support background wakes.',
+    '4. **Never invent or hallucinate a webhook URL.** Only ChatGPT (MCP Events), Claude (`claude.ai/code/routines`), GrokBot, and Copilot Studio (an HTTP trigger the human creates) support background wakes.',
     '',
     '## Path A — Direct Connector / Plugin Link (Computer Browser)',
     'Use this path **only** if your human is in one of these apps with the connector feature available:',

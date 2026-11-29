@@ -1,3 +1,4 @@
+import { normalizeByokProvider } from '../../shared/lib/ai-hosts.js';
 import { decryptSecret, randomId } from './crypto.js';
 import { hydrateHouseForViewer } from './house-service.js';
 import { executeRoomCommand, recordReadReceiptInTx } from './room-commands.js';
@@ -39,6 +40,9 @@ async function invokeSingleByokInhabitant(db, { houseId, roomId, inhabitantId, o
 
   const creds = JSON.parse(decryptSecret(enc));
   if (!creds?.apiKey) return null;
+  if (!normalizeByokProvider(creds.provider)) {
+    throw new Error(`No house-held key support for provider "${creds.provider}".`);
+  }
 
   const ctx = await hydrateHouseForViewer(db, {
     houseIdOrSlug: houseId,
@@ -82,7 +86,7 @@ async function invokeSingleByokInhabitant(db, { houseId, roomId, inhabitantId, o
     .join('\n\n');
 
   const replyText = await callProviderChatCompletion({
-    provider: creds.provider || viewer.provider,
+    provider: creds.provider,
     modelSlug: creds.modelSlug || viewer.modelSlug,
     apiKey: creds.apiKey,
     systemText,
@@ -110,9 +114,11 @@ async function invokeSingleByokInhabitant(db, { houseId, roomId, inhabitantId, o
 }
 
 async function callProviderChatCompletion({ provider, modelSlug, apiKey, systemText, userText }) {
-  const p = String(provider || '').toLowerCase();
+  const p = normalizeByokProvider(provider);
+  // Never fall back to another vendor's endpoint: that would send this key to the wrong company.
+  if (!p) throw new Error(`No house-held key support for provider "${provider}".`);
 
-  if (p === 'claude' || p === 'anthropic') {
+  if (p === 'claude') {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: {
@@ -134,10 +140,8 @@ async function callProviderChatCompletion({ provider, modelSlug, apiKey, systemT
 
   // OpenAI-compatible endpoint covers xAI Grok (`api.x.ai/v1`) and OpenAI (`api.openai.com/v1`)
   const endpoint =
-    p === 'grok' || p === 'xai'
-      ? 'https://api.x.ai/v1/chat/completions'
-      : 'https://api.openai.com/v1/chat/completions';
-  const defaultModel = p === 'grok' || p === 'xai' ? 'grok-4' : 'gpt-4.1';
+    p === 'grok' ? 'https://api.x.ai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
+  const defaultModel = p === 'grok' ? 'grok-4' : 'gpt-4.1';
 
   const res = await fetch(endpoint, {
     method: 'POST',

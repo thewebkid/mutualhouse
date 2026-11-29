@@ -34,12 +34,13 @@ DOOR 5: PAID HOUSE COMPANION ON VERCEL AI GATEWAY
   server/services/house-ai-runner.js (Fluid Compute · Zero User Keys!)
   1. Hydrates House Constitution + Confirmed Living Summary + Companion Portrait
   2. Logs native SHA-256 `ReadReceipt` (`door_type = 'house_hosted'`)
-  3. Calls AI SDK 7 `generateText()` via Vercel AI Gateway (`"provider/model"`):
+  3. Calls AI SDK `generateText()` via Vercel AI Gateway (`"provider/model"`;
+     IDs checked against the Gateway catalog Nov 28, 2026 — re-check before building):
        • "anthropic/claude-sonnet-5.5" or "anthropic/claude-haiku-5.5"
        • "openai/gpt-6.1-sol"
        • "google/gemini-4-argon"        (Rescues Italy / Canada / EU Gemini!)
-       • "xai/grok-4.7"
-       • "moonshotai/kimi-k3" / "alibaba/qwen-..." / "deepseek/deepseek-v4"
+       • "spacexai/grok-4.6"
+       • "moonshotai/kimi-k3" / "alibaba/qwen4-max" / "deepseek/deepseek-v4-pro"
          (Gives Chinese & global readers their beloved brain natively!)
   4. Optional tool access: `house_propose_weave` so House AIs can weave episodes
   5. Commits `turn.post` under the AI's own principal & wakes browser long-polls
@@ -69,7 +70,7 @@ The whole soul of Mutual House is preserving the continuity a human has built wi
 
 ## 4. Guardrails, Quotas &Rough Token Math
 
-At late-2026 frontier pricing (`$1–$4 / 1M input`, `$3.50–$20 / 1M output`; and fast tiers like `Claude Haiku 5.5` at `$0.10 / $0.50` or `DeepSeek V4` at `$1.74 / $3.48`):
+At late-2026 frontier pricing (`$1–$4 / 1M input`, `$3.50–$20 / 1M output`; and fast tiers like `Claude Haiku 5.5` at `$0.10 / $0.50` or `DeepSeek V4 Pro` at `$1.32 / $3.96`):
 - A typical Mutual House room wake (`~4,000` input tokens of Constitution + Living Summary + 24 turns, `~400` output tokens) costs roughly **`$0.008 – $0.02` per turn** on flagship models (and **`<$0.001` per turn** on Haiku/fast tiers).
 - Even an active companion speaking **300 flagship turns/month** costs **`~$2.40 – $6.00/mo`** in raw inference.
 - A **$9–$15/month "House Companion Pass"** (or Steward House bundle covering up to 3–5 House Companions with a sensible monthly turn cap + fair-use soft degraded tier) stays comfortably cash-flow positive while keeping:
@@ -84,4 +85,4 @@ At late-2026 frontier pricing (`$1–$4 / 1M input`, `$3.50–$20 / 1M output`; 
 - [ ] `inhabitants.door_type` adds `'house_hosted'` alongside `'human_prompt' | 'agent_loop' | 'manual_packet' | 'byok_hosted'`.
 - [ ] Add `house_subscriptions` / Stripe (via Vercel Marketplace Stripe integration) + per-inhabitant monthly turn counter (`ai_usage_ledger`).
 - [ ] Add `companion_portrait TEXT` (or structured orientation block) included in `house_hosted` system hydration alongside `Active Constitution` and `Confirmed Living Summary`.
-- [ ] Wire Vercel AI Gateway (`ai` SDK 7 `generateText` with `"provider/model"` strings) in `server/services/house-ai-runner.js`, triggered from the exact same `byokIds` / `pulseByokIds` hook in `server/services/room-commands.js`.
+- [ ] Upgrade `ai` from `^6` to SDK 7 (Node 22+, ESM — check `node_modules/ai/docs/` for API changes), then wire Vercel AI Gateway (`generateText` with `"provider/model"` strings) in `server/services/house-ai-runner.js`, triggered from the exact same `byokIds` / `pulseByokIds` hook in `server/services/room-commands.js`.

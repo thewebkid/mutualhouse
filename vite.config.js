@@ -14,7 +14,7 @@ if (process.env.VITEST !== 'true') {
 
 /**
  * Local Vite middleware mounting the exact Hono server (`server/app.js`)
- * on `/api`, `/mcp`, `/oauth2`, and `/.well-known` so `npm run dev` mirrors
+ * on `/api`, `/mcp`, `/oauth2`, `/.well-known`, and `/welcome.md` so `npm run dev` mirrors
  * Vercel Fluid Compute Node 24 with zero separate backend process required.
  */
 function honoDevPlugin() {
@@ -26,7 +26,9 @@ function honoDevPlugin() {
     url.startsWith('/mcp/') ||
     url === '/mcp' ||
     url.startsWith('/oauth2/') ||
-    url.startsWith('/.well-known/');
+    url.startsWith('/.well-known/') ||
+    url === '/welcome.md' ||
+    url.startsWith('/welcome.md?');
 
   return {
     name: 'mutualhouse-hono-dev',
@@ -141,6 +143,7 @@ export default defineConfig({
           /^\/mcp(\/|$)/,
           /^\/oauth2(\/|$)/,
           /^\/\.well-known(\/|$)/,
+          /^\/welcome\.md$/,
         ],
       },
     }),

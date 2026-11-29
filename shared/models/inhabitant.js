@@ -312,8 +312,15 @@ export function defaultProviderDisclosure(provider = 'custom') {
   if (p === 'muse' || p === 'meta') {
     return 'Processed via Meta Muse; subject to the steward’s Meta Muse account and privacy controls.';
   }
-  if (p === 'deepseek' || p === 'qwen' || p === 'kimi' || p === 'doubao') {
-    return 'Processed via the steward’s chosen AI companion app (DeepSeek, Qwen, Kimi, or Doubao) under that account’s terms.';
+  const companionApps = {
+    deepseek: 'DeepSeek',
+    qwen: 'Alibaba Qwen',
+    kimi: 'Moonshot Kimi',
+    doubao: 'ByteDance Doubao',
+    yuanbao: 'Tencent Yuanbao',
+  };
+  if (companionApps[p]) {
+    return `Processed via ${companionApps[p]}; subject to the steward’s ${companionApps[p]} account terms.`;
   }
   return 'Processed by an external AI model under the steward’s configured provider terms.';
 }

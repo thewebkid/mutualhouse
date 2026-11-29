@@ -8,7 +8,7 @@ import {
   canManageAi,
 } from '../shared/models/inhabitant.js';
 import { slugify } from '../shared/lib/model-util.js';
-import { buildWelcomeMarkdown } from '../shared/lib/ai-hosts.js';
+import { buildWelcomeMarkdown, normalizeByokProvider } from '../shared/lib/ai-hosts.js';
 import { getDb } from './db/index.js';
 import {
   beginWebAuthnLogin,
@@ -1189,8 +1189,12 @@ export function createServerApp() {
           )
         )
       : {};
+    const provider = normalizeByokProvider(body.provider || existing.provider || targetRows[0].provider);
+    if (!provider) {
+      return c.json({ error: 'The house can hold a key for Anthropic Claude, OpenAI, or xAI Grok only.' }, 400);
+    }
     const merged = {
-      provider: body.provider || existing.provider || targetRows[0].provider,
+      provider,
       modelSlug: body.modelSlug || existing.modelSlug || '',
       apiKey: body.apiKey || existing.apiKey || '',
       systemPrompt: body.systemPrompt ?? existing.systemPrompt ?? '',
@@ -1350,6 +1354,9 @@ export function createServerApp() {
     if (!targetAi || !targetAi.isAi) {
       return c.json({ error: 'Select an AI inhabitant to generate a packet.' }, 400);
     }
+    if (!canManageAi(auth.ctx.viewer, targetAi)) {
+      return c.json({ error: 'Only the human who tends this AI can carry its packets.' }, 403);
+    }
 
     const packet = await issueSignedManualPacket(db, {
       houseRow: auth.ctx.houseRow,
@@ -1371,6 +1378,9 @@ export function createServerApp() {
     const targetAi = auth.ctx.fullHouse.getInhabitant(body.inhabitantId);
     if (!targetAi || !targetAi.isAi) {
       return c.json({ error: 'Select the AI inhabitant whose reply you are pasting.' }, 400);
+    }
+    if (!canManageAi(auth.ctx.viewer, targetAi)) {
+      return c.json({ error: 'Only the human who tends this AI can carry its packets.' }, 403);
     }
 
     const imported = await importSignedPacketReply(db, {

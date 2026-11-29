@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { canManageAi } from '@shared/models/inhabitant.js';
 import { globalState, showError } from '../lib/state.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { importRoomPacket, issueRoomPacket } from '../lib/mut/house-orchestration.js';
@@ -72,7 +73,7 @@ const driftLabel = computed(() => {
 // Door 3 manual packets
 // ---------------------------------------------------------------------------
 
-const ais = computed(() => props.house.aiInhabitants);
+const ais = computed(() => props.house.aiInhabitants.filter((a) => canManageAi(props.house.viewer, a)));
 const packetInhabitantId = ref('');
 const packetKind = ref('contribution');
 const packetMarkdown = ref('');
@@ -87,7 +88,7 @@ watch(
   [ais, () => ui.inspectedTurnId],
   () => {
     const author = turn.value?.author;
-    if (author?.isAi) packetInhabitantId.value = author.id;
+    if (author?.isAi && ais.value.some((a) => a.id === author.id)) packetInhabitantId.value = author.id;
     else if (!ais.value.some((a) => a.id === packetInhabitantId.value)) packetInhabitantId.value = ais.value[0]?.id ?? '';
   },
   { immediate: true }
@@ -265,8 +266,8 @@ function openMemoryView() {
       </div>
 
       <div v-if="!ais.length" class="empty">
-        <p class="serif-line">No AI inhabitants yet.</p>
-        <p class="meta">Welcome one from Housekeeping first.</p>
+        <p class="serif-line">No AI you tend here yet.</p>
+        <p class="meta">Packets are carried by the human who tends the AI. Welcome one from the rail.</p>
       </div>
 
       <template v-else>

@@ -28,6 +28,11 @@ export async function loadSessionAndHouses() {
     if (viewerCountry !== undefined) {
       globalState.viewerCountry = viewerCountry ?? null;
     }
+    if (import.meta.env.DEV && typeof window !== 'undefined') {
+      // Local dev has no geo header: `?country=IT` previews another region's onboarding.
+      const devCountry = new URLSearchParams(window.location.search).get('country');
+      if (/^[a-z]{2}$/i.test(devCountry || '')) globalState.viewerCountry = devCountry.toUpperCase();
+    }
     if (user) {
       const { houses } = await api.listMyHouses();
       globalState.myHouses = houses ?? [];

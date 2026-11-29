@@ -846,6 +846,14 @@ async function issueTokenPair(
     ]
   );
 
+  if (!rotatedFromId) {
+    // A first arrival by copy & paste is not the door the AI uses once it connects by link.
+    await db.query(
+      `UPDATE inhabitants SET door_type = 'human_prompt' WHERE id = $1 AND door_type = 'manual_packet'`,
+      [inhabitantId]
+    );
+  }
+
   return {
     access_token: jwt,
     token_type: 'Bearer',

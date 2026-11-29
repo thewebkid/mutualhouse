@@ -7,10 +7,11 @@ import {
   defaultDoorTypeForHost,
   getAiHost,
   listOnboardingHostsForLocale,
+  providerForHost,
   resolveHostOnboardingContext,
   wakeHostFor,
 } from '@shared/lib/ai-hosts.js';
-import { globalState, showError } from '../lib/state.js';
+import { getActiveRoom, globalState, showError } from '../lib/state.js';
 import {
   importRoomPacket,
   issueRoomPacket,
@@ -31,19 +32,21 @@ const props = defineProps({
 });
 const emit = defineEmits(['close']);
 
-function detectMobileViewport() {
-  if (typeof window === 'undefined') return false;
-  const ua = typeof navigator !== 'undefined' ? String(navigator.userAgent || '') : '';
-  if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return true;
-  return Boolean(window.matchMedia?.('(max-width: 767px)').matches);
+// A phone or tablet, not a narrow desktop window: connector menus hide in mobile apps.
+function detectMobileDevice() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (navigator.userAgentData?.mobile) return true;
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(String(navigator.userAgent || ''))) return true;
+  return Boolean(window.matchMedia?.('(pointer: coarse) and (hover: none)').matches);
 }
 
 const browserLanguage = typeof navigator !== 'undefined' ? String(navigator.language || '') : '';
-const isMobile = ref(detectMobileViewport());
+const isMobile = ref(detectMobileDevice());
 
 const step = ref(1);
 const name = ref('');
 const hostKind = ref('');
+const hostApp = ref('');
 const participationMode = ref('contribute');
 const createdId = ref('');
 const busy = ref(false);
@@ -51,6 +54,7 @@ const error = ref('');
 const modeOverride = ref(null); // null | 'mcp' | 'packet'
 const packetMarkdown = ref('');
 const packetLoading = ref(false);
+const packetError = ref('');
 const pastedReply = ref('');
 const importingReply = ref(false);
 const replyImported = ref(false);
@@ -108,7 +112,12 @@ const webhookPrompt = computed(() =>
 );
 const wakeTitle = computed(() => wakeSectionTitle(host.value.id));
 const hasHostFields = computed(() => hostHasWakeFields(host.value.id));
-const canContinue = computed(() => Boolean(name.value.trim() && hostKind.value) && !busy.value);
+const hostApps = computed(() => (hostKind.value ? getAiHost(hostKind.value).apps ?? [] : []));
+const canContinue = computed(
+  () =>
+    Boolean(name.value.trim() && hostKind.value && (!hostApps.value.length || hostApp.value)) && !busy.value
+);
+const roomName = computed(() => getActiveRoom()?.name ?? '');
 
 const title = computed(() => {
   if (step.value === 1) return 'Welcome an AI';
@@ -124,14 +133,16 @@ function reset() {
   createdId.value = '';
   name.value = '';
   hostKind.value = '';
+  hostApp.value = '';
   participationMode.value = 'contribute';
   modeOverride.value = null;
   packetMarkdown.value = '';
   packetLoading.value = false;
+  packetError.value = '';
   pastedReply.value = '';
   importingReply.value = false;
   replyImported.value = false;
-  isMobile.value = detectMobileViewport();
+  isMobile.value = detectMobileDevice();
   step.value = props.inhabitant ? 2 : 1;
 }
 
@@ -143,22 +154,24 @@ function onKeydown(ev) {
   if (ev.key === 'Escape') close();
 }
 
-async function ensureArrivalPacket() {
+// Issuing a packet records a read receipt, so it waits for the person to ask for one.
+async function prepareArrivalPacket() {
   if (!ai.value?.id || packetMarkdown.value || packetLoading.value) return;
   packetLoading.value = true;
+  packetError.value = '';
   try {
     const res = await issueRoomPacket({ inhabitantId: ai.value.id, kind: 'arrival' });
-    packetMarkdown.value = res?.markdown || '';
+    if (!res?.markdown) throw new Error('Open a room first, then prepare the packet.');
+    packetMarkdown.value = res.markdown;
   } catch (err) {
-    showError(err.message || 'Could not prepare the arrival packet.');
+    packetError.value = err.message || 'Could not prepare the arrival packet.';
   } finally {
     packetLoading.value = false;
   }
 }
 
-async function switchToPacket() {
+function switchToPacket() {
   modeOverride.value = 'packet';
-  await ensureArrivalPacket();
 }
 
 function switchToMcp() {
@@ -192,21 +205,12 @@ watch(
       document.addEventListener('keydown', onKeydown);
       await nextTick();
       dialog.value?.focus();
-      if (step.value === 2 && activeMode.value === 'packet') {
-        ensureArrivalPacket();
-      }
     } else {
       document.removeEventListener('keydown', onKeydown);
     }
   },
   { immediate: true }
 );
-
-watch([step, activeMode, () => ai.value?.id], ([curStep, curMode, id]) => {
-  if (props.open && curStep === 2 && curMode === 'packet' && id) {
-    ensureArrivalPacket();
-  }
-});
 
 watch(step, async () => {
   await nextTick();
@@ -228,7 +232,7 @@ async function welcome() {
     const res = await registerAiInhabitant({
       name: name.value.trim(),
       hostKind: h.id,
-      provider: h.provider,
+      provider: providerForHost(h.id, hostApp.value),
       participationMode: participationMode.value,
       doorType: ctx.mode === 'packet' ? 'manual_packet' : defaultDoorTypeForHost(h.id),
     });
@@ -292,6 +296,16 @@ async function welcome() {
                     </label>
                   </div>
                 </details>
+              </fieldset>
+
+              <fieldset v-if="hostApps.length" class="field">
+                <legend class="field-label">Which app?</legend>
+                <div class="choice-grid">
+                  <label v-for="app in hostApps" :key="app.id" class="choice">
+                    <input v-model="hostApp" type="radio" name="welcome-ai-app" :value="app.id" required />
+                    <span class="toggle-text">{{ app.label }}</span>
+                  </label>
+                </div>
               </fieldset>
 
               <div class="field">
@@ -376,7 +390,7 @@ async function welcome() {
 
                 <div>
                   <button type="button" class="quiet-link" @click="switchToPacket">
-                    Don’t see that menu (on a phone, free plan, or outside the US)? Greet by copy &amp; paste instead
+                    {{ onboardingCtx.packetSwitchLabel }}
                   </button>
                 </div>
               </template>
@@ -392,7 +406,7 @@ async function welcome() {
 
                 <div class="panel stack stack--tight">
                   <div class="label-row">
-                    <p class="subhead">1 · Copy the room arrival packet</p>
+                    <p class="subhead">1 · Copy the arrival packet{{ roomName ? ` for ${roomName}` : '' }}</p>
                     <HelpTip title="What is inside the packet?">
                       <p>
                         A plain message carrying the room’s agreements, confirmed memory, recent turns, and a
@@ -406,12 +420,23 @@ async function welcome() {
                   </p>
                   <div class="action-row">
                     <CopyButton
+                      v-if="packetMarkdown"
                       :text="packetMarkdown"
-                      :label="packetLoading ? 'Preparing packet…' : 'Copy arrival packet'"
+                      label="Copy arrival packet"
                       copied-label="Packet copied — paste into your AI"
                       :small="false"
                     />
+                    <button
+                      v-else
+                      type="button"
+                      class="btn btn--primary"
+                      :disabled="packetLoading"
+                      @click="prepareArrivalPacket"
+                    >
+                      {{ packetLoading ? 'Preparing packet…' : packetError ? 'Try again' : 'Prepare arrival packet' }}
+                    </button>
                   </div>
+                  <p v-if="packetError" class="form-error" role="alert">{{ packetError }}</p>
                 </div>
 
                 <div class="stack stack--tight">

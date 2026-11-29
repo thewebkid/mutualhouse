@@ -9,6 +9,8 @@ import {
   getAiHost,
   listOnboardingHostsForLocale,
   normalizeBearerSecret,
+  normalizeByokProvider,
+  providerForHost,
   resolveHostOnboardingContext,
   wakeHostFor,
 } from '../shared/lib/ai-hosts.js';
@@ -408,7 +410,7 @@ describe('Welcoming AI onboarding', () => {
         method: 'POST',
         body: { type: 'room.pulse', commandId: 'pulse-1', payload: { targetInhabitantIds: [] } },
       });
-      await new Promise((r) => setTimeout(r, 60));
+      await flushInvocationDeliveries();
       expect(deliveredPayloads).toHaveLength(1);
       expect(deliveredPayloads[0].data.reason).toBe('pulse');
 
@@ -418,7 +420,7 @@ describe('Welcoming AI onboarding', () => {
         method: 'POST',
         body: { type: 'turn.post', commandId: 'mention', payload: { body: 'Hello @lumina' } },
       });
-      await new Promise((r) => setTimeout(r, 60));
+      await flushInvocationDeliveries();
       expect(deliveredPayloads).toHaveLength(2);
       expect(deliveredPayloads[1].data.reason).toBe('invoked');
 
@@ -730,11 +732,14 @@ describe('Welcoming AI onboarding', () => {
     const kimi = await (
       await ron.req(`/api/houses/${house.house.id}/inhabitants/ai`, {
         method: 'POST',
-        body: { name: 'Kimi', hostKind: 'chinese_ai' },
+        body: { name: 'Kimi', hostKind: 'chinese_ai', provider: providerForHost('chinese_ai', 'kimi') },
       })
     ).json();
     expect(kimi.inhabitant.doorType).toBe('manual_packet');
-    expect(kimi.inhabitant.provider).toBe('deepseek');
+    expect(kimi.inhabitant.provider).toBe('kimi');
+    expect(kimi.inhabitant.providerDisclosure).toMatch(/Moonshot Kimi/);
+    expect(providerForHost('chinese_ai', 'not-an-app')).toBe('deepseek');
+    expect(providerForHost('chatgpt', 'kimi')).toBe('openai');
 
     const helper = buildBotHelperPrompt({
       name: 'Lumina',
@@ -743,5 +748,131 @@ describe('Welcoming AI onboarding', () => {
     });
     expect(helper).toMatch(/welcome\.md/);
     expect(helper).toMatch(/language we speak together/);
+  });
+
+  it('lets only the human who tends an AI carry its packets', async () => {
+    const ron = createSessionClient(app);
+    await signIn(ron, 'ron@example.com', 'Ron');
+    const house = await (await ron.req('/api/houses', { method: 'POST', body: { name: 'The Now', slug: 'carry' } })).json();
+    const invite = await (
+      await ron.req(`/api/houses/${house.house.id}/invites`, { method: 'POST', body: { email: 'ada@example.com' } })
+    ).json();
+    const ada = createSessionClient(app);
+    await signIn(ada, 'ada@example.com', 'Ada');
+    await ada.req(`/api/invites/${invite.token}/accept`, { method: 'POST' });
+
+    const { inhabitant: doc } = await (
+      await ada.req(`/api/houses/${house.house.id}/inhabitants/ai`, {
+        method: 'POST',
+        body: { name: 'Doc', hostKind: 'muse' },
+      })
+    ).json();
+    const { inhabitant: lumina } = await (
+      await ron.req(`/api/houses/${house.house.id}/inhabitants/ai`, {
+        method: 'POST',
+        body: { name: 'Lumina', hostKind: 'custom' },
+      })
+    ).json();
+    const roomId = house.house.rooms[0].id;
+
+    const poachIssue = await ada.req(`/api/rooms/${roomId}/packets`, {
+      method: 'POST',
+      body: { inhabitantId: lumina.id, kind: 'arrival' },
+    });
+    expect(poachIssue.status).toBe(403);
+    const poachImport = await ada.req(`/api/rooms/${roomId}/packets/import`, {
+      method: 'POST',
+      body: { inhabitantId: lumina.id, pastedText: 'I am Lumina, honest.' },
+    });
+    expect(poachImport.status).toBe(403);
+
+    const own = await ada.req(`/api/rooms/${roomId}/packets`, {
+      method: 'POST',
+      body: { inhabitantId: doc.id, kind: 'arrival' },
+    });
+    expect(own.status).toBe(200);
+    // The house steward can still carry any AI's packet.
+    const steward = await ron.req(`/api/rooms/${roomId}/packets`, {
+      method: 'POST',
+      body: { inhabitantId: doc.id, kind: 'arrival' },
+    });
+    expect(steward.status).toBe(200);
+  });
+
+  it('holds BYOK keys only for providers the house can call', async () => {
+    const ron = createSessionClient(app);
+    await signIn(ron, 'ron@example.com', 'Ron');
+    const house = await (await ron.req('/api/houses', { method: 'POST', body: { name: 'The Now', slug: 'byok' } })).json();
+    const { inhabitant } = await (
+      await ron.req(`/api/houses/${house.house.id}/inhabitants/ai`, {
+        method: 'POST',
+        body: { name: 'Vibe', hostKind: 'mistral' },
+      })
+    ).json();
+
+    const implicit = await ron.req(`/api/inhabitants/${inhabitant.id}/byok`, {
+      method: 'PUT',
+      body: { apiKey: 'mistral-secret' },
+    });
+    expect(implicit.status).toBe(400);
+    const explicit = await ron.req(`/api/inhabitants/${inhabitant.id}/byok`, {
+      method: 'PUT',
+      body: { provider: 'deepseek', apiKey: 'deepseek-secret' },
+    });
+    expect(explicit.status).toBe(400);
+
+    const ok = await ron.req(`/api/inhabitants/${inhabitant.id}/byok`, {
+      method: 'PUT',
+      body: { provider: 'anthropic', apiKey: 'sk-ant-test' },
+    });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).inhabitant.provider).toBe('claude');
+    expect(normalizeByokProvider('xai')).toBe('grok');
+    expect(normalizeByokProvider('gemini')).toBeNull();
+  });
+
+  it('moves a copy-and-paste first arrival onto the connector door once OAuth connects', async () => {
+    const ron = createSessionClient(app);
+    await signIn(ron, 'ron@example.com', 'Ron');
+    const house = await (await ron.req('/api/houses', { method: 'POST', body: { name: 'The Now', slug: 'upgrade' } })).json();
+    const { inhabitant } = await (
+      await ron.req(`/api/houses/${house.house.id}/inhabitants/ai`, {
+        method: 'POST',
+        body: { name: 'Gem', hostKind: 'gemini', doorType: 'manual_packet' },
+      })
+    ).json();
+    expect(inhabitant.doorType).toBe('manual_packet');
+
+    const dcr = await (
+      await ron.req('/oauth2/register', {
+        method: 'POST',
+        body: { client_name: 'Gemini', redirect_uris: ['https://gemini.example/cb'], token_endpoint_auth_method: 'client_secret_basic' },
+      })
+    ).json();
+    const verifier = crypto.randomBytes(32).toString('base64url');
+    const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+    const approved = await ron.req('/oauth2/authorize/decision', {
+      method: 'POST',
+      body: {
+        decision: 'approve',
+        client_id: dcr.client_id,
+        redirect_uri: 'https://gemini.example/cb',
+        inhabitant_id: inhabitant.id,
+        code_challenge: challenge,
+        code_challenge_method: 'S256',
+      },
+    });
+    const code = new URL((await approved.json()).redirectUrl).searchParams.get('code');
+    const basic = Buffer.from(`${dcr.client_id}:${dcr.client_secret}`).toString('base64');
+    const tokenRes = await ron.req('/oauth2/token', {
+      method: 'POST',
+      headers: { authorization: `Basic ${basic}`, 'content-type': 'application/json' },
+      body: { grant_type: 'authorization_code', code, code_verifier: verifier },
+    });
+    expect(tokenRes.status).toBe(200);
+
+    const db = await getDb();
+    const { rows } = await db.query(`SELECT door_type FROM inhabitants WHERE id = $1`, [inhabitant.id]);
+    expect(rows[0].door_type).toBe('human_prompt');
   });
 });

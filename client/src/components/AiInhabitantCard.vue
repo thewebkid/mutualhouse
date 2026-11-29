@@ -12,7 +12,11 @@ export const PROVIDERS = [
   { id: 'openai', label: 'OpenAI ChatGPT' },
   { id: 'gemini', label: 'Google Gemini' },
   { id: 'muse', label: 'Meta Muse' },
-  { id: 'deepseek', label: 'DeepSeek / Qwen / Kimi / Doubao' },
+  { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'qwen', label: 'Qwen' },
+  { id: 'kimi', label: 'Kimi' },
+  { id: 'doubao', label: 'Doubao' },
+  { id: 'yuanbao', label: 'Yuanbao' },
   { id: 'perplexity', label: 'Perplexity' },
   { id: 'mistral', label: 'Mistral Vibe' },
   { id: 'copilot', label: 'Microsoft Copilot' },
@@ -72,7 +76,7 @@ import {
   revokeInhabitantRunnerKey,
   setInhabitantParticipation,
 } from '../lib/mut/house-orchestration.js';
-import { buildWebhookPrompt, wakeHostFor } from '@shared/lib/ai-hosts.js';
+import { BYOK_PROVIDERS, buildWebhookPrompt, normalizeByokProvider, wakeHostFor } from '@shared/lib/ai-hosts.js';
 import AiWakeForm, { hostHasWakeFields, wakeSectionTitle } from './AiWakeForm.vue';
 import AppIcon from './AppIcon.vue';
 import ParticipationChoice from './ParticipationChoice.vue';
@@ -112,7 +116,7 @@ watch(
     signature.doorType = ai.doorType || 'human_prompt';
     signature.modelSlug = ai.modelSlug ?? '';
     signature.signatureNotes = ai.signatureNotes ?? '';
-    byok.provider = ai.provider && !['custom', 'copilot'].includes(ai.provider) ? ai.provider : 'claude';
+    byok.provider = normalizeByokProvider(ai.provider) || 'claude';
     byok.modelSlug = ai.modelSlug ?? '';
     departNote.value = ai.handoffNote ?? '';
     departArmed.value = false;
@@ -520,7 +524,7 @@ function depart() {
         <div class="field">
           <label class="field-label" :for="`byok-p-${inhabitant.id}`">Provider</label>
           <select :id="`byok-p-${inhabitant.id}`" v-model="byok.provider" class="field-control">
-            <option v-for="p in PROVIDERS.filter((x) => x.id !== 'custom' && x.id !== 'copilot')" :key="p.id" :value="p.id">{{ p.label }}</option>
+            <option v-for="p in BYOK_PROVIDERS" :key="p.id" :value="p.id">{{ p.label }}</option>
           </select>
         </div>
         <div class="field">

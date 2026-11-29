@@ -13,7 +13,9 @@ import {
   dispatchInvocationWebhooks,
   mergeAddressedAiIds,
   recordAddressing,
+  trackDelivery,
 } from './invocations.js';
+import { dispatchMcpEventSubscriptions } from '../mcp/mcp-events.js';
 
 /**
  * Atomically computes and inserts a byte-for-byte SHA-256 `ReadReceipt` inside `tx`
@@ -540,15 +542,17 @@ export async function executeRoomCommand(
     dispatchInvocationWebhooks(webhookDelivery.webhookTargets, webhookDelivery.context);
   }
   if (mcpEventDelivery) {
-    import('../mcp/mcp-events.js')
-      .then((m) => m.dispatchMcpEventSubscriptions(db, mcpEventDelivery.created, mcpEventDelivery.context))
-      .catch(() => {});
+    trackDelivery(
+      dispatchMcpEventSubscriptions(db, mcpEventDelivery.created, mcpEventDelivery.context).catch((err) =>
+        console.warn('[mcp-events]', err)
+      )
+    );
   }
 
   // Door 4 reads the same invocation rows as Door 2, including authorized_auto.
   // A tempo pulse still runs while the room is paused.
   if (byokToInvoke.length > 0 || pulseByokToInvoke.length > 0) {
-    import('./byok-runner.js')
+    trackDelivery(import('./byok-runner.js')
       .then((m) =>
         Promise.all([
           byokToInvoke.length
@@ -565,7 +569,7 @@ export async function executeRoomCommand(
             : null,
         ])
       )
-      .catch((err) => console.warn('[byok-runner]', err));
+      .catch((err) => console.warn('[byok-runner]', err)));
   }
 
   return txResult;
