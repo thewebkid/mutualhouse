@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { showError, showNotice } from '../lib/state.js';
+import { canConfigureAi } from '@shared/models/inhabitant.js';
 import { updateInhabitantProfile, uploadInhabitantAvatar } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
 import InhabitantMark from './InhabitantMark.vue';
@@ -28,7 +29,7 @@ const canEdit = computed(() => {
   const t = target.value;
   if (!v || !t) return false;
   if (!isAi.value) return v.id === t.id;
-  return Boolean(v.isHuman && (v.can('house.manage') || t.stewardInhabitantId === v.id));
+  return canConfigureAi(v, t);
 });
 const steward = computed(() => (isAi.value ? props.house.getInhabitant(target.value.stewardInhabitantId) : null));
 const kindLine = computed(() => {

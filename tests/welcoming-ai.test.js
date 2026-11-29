@@ -791,12 +791,12 @@ describe('Welcoming AI onboarding', () => {
       body: { inhabitantId: doc.id, kind: 'arrival' },
     });
     expect(own.status).toBe(200);
-    // The house steward can still carry any AI's packet.
+    // Package deal: a house steward cannot carry (or impersonate) another member's AI.
     const steward = await ron.req(`/api/rooms/${roomId}/packets`, {
       method: 'POST',
       body: { inhabitantId: doc.id, kind: 'arrival' },
     });
-    expect(steward.status).toBe(200);
+    expect(steward.status).toBe(403);
   });
 
   it('holds BYOK keys only for providers the house can call', async () => {

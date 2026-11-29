@@ -92,6 +92,18 @@ export const api = {
       method: 'POST',
       body: data,
     }),
+  getRoomTurns: (roomId, { fromSeq, toSeq, afterSeq, limit } = {}) => {
+    const q = new URLSearchParams();
+    for (const [key, value] of Object.entries({ fromSeq, toSeq, afterSeq, limit })) {
+      if (value !== undefined && value !== null) q.set(key, String(value));
+    }
+    return request(`/api/rooms/${encodeURIComponent(roomId)}/turns?${q.toString()}`);
+  },
+  setHumanRole: (houseId, inhabitantId, role) =>
+    request(
+      `/api/houses/${encodeURIComponent(houseId)}/inhabitants/${encodeURIComponent(inhabitantId)}/role`,
+      { method: 'PATCH', body: { role } }
+    ),
   mintAgentKey: (inhabitantId, label) =>
     request(`/api/inhabitants/${encodeURIComponent(inhabitantId)}/keys`, {
       method: 'POST',

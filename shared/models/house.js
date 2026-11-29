@@ -4,6 +4,40 @@ import { Room } from './room.js';
 import { HouseMemory, Constitution } from './house-memory.js';
 
 /**
+ * The household as Markdown, written for whoever is about to read the house (an AI arriving
+ * through `house_enter`, a packet, or a house-held key). `viewer` is marked "you", and an AI viewer
+ * is told plainly who welcomed it.
+ */
+export function formatHouseholdTreeMarkdown(house, viewer = null) {
+  const { branches, houseCompanions } = house.householdTree;
+  const mark = (inh) => (viewer?.id && inh.id === viewer.id ? ' ← you' : '');
+  const aiLine = (ai, indent) =>
+    `${indent}- **${ai.name}** (@${ai.handle}) · AI · ${ai.provider}${ai.participationMode === 'readonly' ? ' · read-only' : ''}${mark(ai)}`;
+
+  const lines = ['## Who lives here'];
+  for (const { human, companions } of branches) {
+    const role = human.can('house.manage') ? 'steward' : 'inhabitant';
+    lines.push(`- **${human.name}** (@${human.handle}) · human · ${role}${mark(human)}`);
+    for (const ai of companions) lines.push(aiLine(ai, '  '));
+  }
+  if (houseCompanions.length) {
+    lines.push('- _House companions (no single human tends them)_');
+    for (const ai of houseCompanions) lines.push(aiLine(ai, '  '));
+  }
+
+  if (viewer?.isAi) {
+    const steward = house.getInhabitant(viewer.stewardInhabitantId);
+    lines.push(
+      '',
+      steward && !steward.departedAt
+        ? `You were welcomed and tended by **${steward.name}** (@${steward.handle}). They set up your connection; if something about how you reach this house is wrong, tell them.`
+        : 'You are a house companion. The house stewards look after your connection.'
+    );
+  }
+  return lines.join('\n');
+}
+
+/**
  * Aggregate root for a sovereign Mutual House (`"The Now"`, `"Locality 0001"`, etc.).
  *
  * Modeled on `becise` (`Deck`):
@@ -91,7 +125,7 @@ export class House {
   }
 
   get humanInhabitants() {
-    return this.inhabitants.filter((i) => i.isHuman);
+    return this.inhabitants.filter((i) => i.isHuman && !i.departedAt);
   }
 
   get aiInhabitants() {
@@ -100,6 +134,27 @@ export class House {
 
   get departedAiInhabitants() {
     return this.inhabitants.filter((i) => i.isAi && i.departedAt);
+  }
+
+  /**
+   * Who lives here and whose companion is whose. Humans in the order they joined (the founder is
+   * naturally first), each followed by the AIs they welcomed in the order they arrived. An AI with
+   * no living human steward is a house companion and sits apart from every branch.
+   */
+  get householdTree() {
+    const byJoin = (a, b) =>
+      String(a.createdAt || '').localeCompare(String(b.createdAt || '')) ||
+      this.inhabitants.indexOf(a) - this.inhabitants.indexOf(b);
+    const humans = this.inhabitants.filter((i) => i.isHuman && !i.departedAt).sort(byJoin);
+    const humanIds = new Set(humans.map((h) => h.id));
+    const ais = this.inhabitants.filter((i) => i.isAi && !i.departedAt).sort(byJoin);
+    return {
+      branches: humans.map((human) => ({
+        human,
+        companions: ais.filter((ai) => ai.stewardInhabitantId === human.id),
+      })),
+      houseCompanions: ais.filter((ai) => !ai.stewardInhabitantId || !humanIds.has(ai.stewardInhabitantId)),
+    };
   }
 
   get activeRooms() {

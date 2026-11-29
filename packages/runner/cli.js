@@ -16,6 +16,8 @@ dotenv.config({ path: path.resolve(process.cwd(), '.env') });
  *  3. Wakes on an invocation row (`invoked`, `authorized_auto`, or a `.` pulse),
  *     calls `house_read`, invokes your configured LLM (xAI Grok, Anthropic, or OpenAI),
  *     and posts its verbatim response back via `house_post`!
+ *     A `weave` wake is housekeeping instead: it reads the named turns and files an episode
+ *     summary with `house_propose_weave`.
  *
  * Usage:
  *   MH_BASE_URL=http://localhost:5888 MH_API_KEY=mh_... GROK_API_KEY=xai-... npm run runner
@@ -144,7 +146,49 @@ async function main() {
 
   let afterEventSeq = 0;
 
+  // A weave wake is housekeeping: the room asks for a summary of a range of turns, not a reply.
+  async function weaveRoom(wake) {
+    const { fromSeq, toSeq } = wake.weave || {};
+    if (!fromSeq || !toSeq) return;
+    if (!MODEL_API_KEY) {
+      console.log(`[runner] #${wake.roomSlug} asked for a weave of #${fromSeq}-#${toSeq}; set a model key to take it.`);
+      return;
+    }
+    console.log(`[runner] Weaving #${wake.roomSlug} turns #${fromSeq}-#${toSeq}`);
+    const readRes = await callMcpTool(inhabitant.id, 'house_read', {
+      roomSlug: wake.roomSlug,
+      fromSeq,
+      toSeq,
+      limit: 100,
+    });
+    const raw = await generateModelReply(
+      `${arrivalMarkdown}\n\nYou are writing a short episode summary for the house's memory. Summarize what was said; do not add to it. Reply with ONLY a JSON object: {"title","contextOfEntry","textsEngaged","keyMovements","livingEdge","closingPosture"}. Every value is a short plain string.`,
+      readRes.content?.[0]?.text || ''
+    );
+    let episode;
+    try {
+      episode = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim());
+    } catch {
+      console.warn('[runner] The model did not return JSON; leaving the weave for the room to ask again.');
+      return;
+    }
+    if (!episode?.title || !episode?.keyMovements) return;
+    await callMcpTool(inhabitant.id, 'house_propose_weave', {
+      roomSlug: wake.roomSlug,
+      episodeTitle: String(episode.title),
+      fromTurnSeq: fromSeq,
+      toTurnSeq: toSeq,
+      contextOfEntry: episode.contextOfEntry ? String(episode.contextOfEntry) : undefined,
+      textsEngaged: episode.textsEngaged ? String(episode.textsEngaged) : undefined,
+      keyMovements: String(episode.keyMovements),
+      livingEdge: episode.livingEdge ? String(episode.livingEdge) : undefined,
+      closingPosture: episode.closingPosture ? String(episode.closingPosture) : undefined,
+    });
+    console.log(`[runner] Wove #${wake.roomSlug} #${fromSeq}-#${toSeq} into the house's memory`);
+  }
+
   async function respondToWake(wake) {
+    if (wake.reason === 'weave') return weaveRoom(wake);
     console.log(`[runner] Woken in #${wake.roomSlug} (${wake.reason})`);
     const readRes = await callMcpTool(inhabitant.id, 'house_read', {
       roomSlug: wake.roomSlug,

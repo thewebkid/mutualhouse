@@ -145,8 +145,8 @@ export async function signOutUser() {
 // HOUSE & ROOM HYDRATION + POLL LOOP
 // =============================================================================
 
-export async function createNewHouse({ name, slug, coordinates, purpose }) {
-  const { house } = await api.createHouse({ name, slug, coordinates, purpose });
+export async function createNewHouse({ name, slug, purpose }) {
+  const { house } = await api.createHouse({ name, slug, purpose });
   const hydrated = reactive(House.create(house)).proxyInit();
   globalState.activeHouse = hydrated;
   globalState.activeRoomSlug = hydrated.activeRooms[0]?.slug ?? 'common-room';
@@ -270,7 +270,14 @@ export function applyRoomEvents(room, events = []) {
         }
         break;
       }
+      case 'weave.leased': {
+        // Someone now owes this room an episode summary; the header says who
+        room.weaveLease = p.lease ? { ...p.lease } : null;
+        break;
+      }
       case 'memory.updated': {
+        // The summary the room was waiting for arrived (or someone else covered it)
+        if (p.weaveLeaseCleared) room.weaveLease = null;
         if (house && p.episode) {
           const exists = house.memory.episodes.findIndex((e) => e.id === p.episode.id);
           const inst = MemoryEpisode.create(p.episode, house.memory);
@@ -293,6 +300,22 @@ export function applyRoomEvents(room, events = []) {
         break;
     }
   }
+}
+
+const EARLIER_TURNS_PAGE = 50;
+
+/**
+ * A room loads its recent turns only. This brings in the page of turns just before the oldest one
+ * held here (and the receipts they carry), in place, without disturbing what is already loaded.
+ * Returns false once there is nothing earlier.
+ */
+export async function loadEarlierTurns(room) {
+  if (!room?.hasEarlierTurns) return false;
+  const first = room.turns[0].seq;
+  const res = await api.getRoomTurns(room.id, { toSeq: first - 1, limit: EARLIER_TURNS_PAGE });
+  for (const r of res?.receipts ?? []) room.upsertReceipt(r);
+  for (const t of res?.turns ?? []) room.upsertTurn(t);
+  return Boolean(res?.window?.hasEarlier);
 }
 
 export function startRoomPolling(roomId) {
@@ -537,10 +560,37 @@ export async function configureInhabitantByok(inhabitantId, { provider, modelSlu
   return res;
 }
 
-export async function createHouseInvitation({ email = '', roleLabel = 'Inhabitant' }) {
+export async function createHouseInvitation({ email = '', roleLabel = '', role = 'member' }) {
   const house = globalState.activeHouse;
   if (!house) return null;
-  return api.createInvite(house.id, { email, roleLabel });
+  return api.createInvite(house.id, { email, roleLabel, role });
+}
+
+/** Make a human a steward, or return them to a regular inhabitant. */
+export async function setHumanRole(inhabitantId, role) {
+  const house = globalState.activeHouse;
+  if (!house) return null;
+  const res = await api.setHumanRole(house.id, inhabitantId, role);
+  if (res?.inhabitant) house.upsertInhabitant(res.inhabitant);
+  return res;
+}
+
+/**
+ * A human leaves the house, or a steward removes them. Their AIs go with them, so every id the
+ * server reports as departed is marked here too. Returns `{ left: true }` when the viewer left.
+ */
+export async function departHuman(inhabitantId, { handoffNote = '' } = {}) {
+  const house = globalState.activeHouse;
+  if (!house) return null;
+  const res = await api.departInhabitant(inhabitantId, { handoffNote });
+  if (res?.left) return res;
+  const when = new Date().toISOString();
+  for (const id of res?.departedIds ?? []) {
+    const inh = house.getInhabitant(id);
+    if (inh) inh.departedAt = inh.departedAt || when;
+  }
+  if (res?.inhabitant) house.upsertInhabitant(res.inhabitant);
+  return res;
 }
 
 export async function issueRoomPacket({ inhabitantId, kind = 'contribution', replyToTurnId = null }) {

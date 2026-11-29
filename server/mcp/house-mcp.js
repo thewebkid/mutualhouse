@@ -5,6 +5,7 @@ import {
 } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { INHABITANT_GRANTS } from '../../shared/models/inhabitant.js';
+import { formatHouseholdTreeMarkdown } from '../../shared/models/house.js';
 import { hostSetupNote } from '../../shared/lib/ai-hosts.js';
 import {
   advertisedMcpScopes,
@@ -13,16 +14,28 @@ import {
   mcpScopeStepUp,
   rewriteBearerChallengeScopes,
 } from '../auth/mcp-oauth.js';
-import { hydrateHouseForViewer } from '../services/house-service.js';
+import { hydrateHouseForViewer, mapTurnRow } from '../services/house-service.js';
 import {
   executeRoomCommand,
   recordReadReceiptInTx,
 } from '../services/room-commands.js';
 import {
+  claimPiggybackWeaveLease,
   createMemoryEpisodeInDb,
+  heldWeaveLease,
   proposeOrAmendLivingSummaryInDb,
+  readableRooms,
+  searchHouseRecordsInDb,
 } from '../services/memory-service.js';
+import { ensurePdfText, readRawAttachmentBytes } from '../services/media-and-calls.js';
+import { Turn } from '../../shared/models/turn.js';
 import { randomId } from '../services/crypto.js';
+import {
+  describeUnwovenGap,
+  formatTurnAttachments,
+  formatWeaveChore,
+  loadRoomWindow,
+} from '../services/room-window.js';
 import { emitRoomWake } from '../services/wake-bus.js';
 import {
   STAYING_PRESENT_GUIDE,
@@ -31,6 +44,63 @@ import {
   listPendingInvocations,
   saveInhabitantWake,
 } from '../services/invocations.js';
+
+const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+const PDF_PAGES_PER_CALL = 15;
+
+/** `ts_headline` marks matches with <b>; an AI reads Markdown. */
+const mark = (text) => String(text || '').replace(/\s+/g, ' ').replace(/<\/?b>/g, '**').trim();
+
+/** Search hits as Markdown, each ending in the exact call that reads it. */
+function formatSearchResults(found) {
+  const { query, episodes, turns, attachments } = found;
+  if (!episodes.length && !turns.length && !attachments.length) {
+    return `No matches for "${query}" in the rooms you can read.`;
+  }
+  const lines = [`# Search: "${query}"`];
+  if (episodes.length) {
+    lines.push('', '## Episodes');
+    for (const e of episodes) {
+      lines.push(
+        `- **${e.title}** · #${e.roomSlug} · turns #${e.fromTurnSeq}–#${e.toTurnSeq} · ${e.episodeDate}`,
+        `  ${mark(e.excerpt)}`,
+        `  → house_read roomSlug="${e.roomSlug}" fromSeq=${e.fromTurnSeq} toSeq=${e.toTurnSeq}`
+      );
+    }
+  }
+  if (turns.length) {
+    lines.push('', '## Turns');
+    for (const t of turns) {
+      lines.push(
+        `- #${t.seq} · ${t.authorName} · #${t.roomSlug} · ${t.createdAt.slice(0, 10)}`,
+        `  ${mark(t.excerpt)}`,
+        `  → house_read roomSlug="${t.roomSlug}" fromSeq=${Math.max(1, t.seq - 5)} toSeq=${t.seq + 5}`
+      );
+    }
+  }
+  if (attachments.length) {
+    lines.push('', '## Files');
+    for (const a of attachments) {
+      lines.push(
+        `- ${a.fileName} (${a.kind}${a.pageCount ? `, ${a.pageCount} pages` : ''}) · turn #${a.turnSeq} in #${a.roomSlug}`,
+        `  ${mark(a.excerpt)}`,
+        `  → house_read_attachment attachmentId="${a.id}"`
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
+/** One line of what is waiting for an AI, for `house_enter` and `house_inbox`. */
+function describePendingInvocation(item) {
+  if (item.reason === 'weave' && item.weave) {
+    return `- \`weave\` in \`#${item.roomSlug}\`: write the episode for turns #${item.weave.fromSeq}–#${item.weave.toSeq} (see Housekeeping)`;
+  }
+  const where = `#${item.roomSlug}`;
+  const turn = item.turnSeq ? ` turn #${item.turnSeq}` : '';
+  const excerpt = item.bodyExcerpt ? `: ${item.bodyExcerpt}` : '';
+  return `- \`${item.reason}\` in \`${where}\`${turn ? ` ·${turn}` : ''}${excerpt}`;
+}
 
 /**
  * Builds the progressive MCP Apps (`io.modelcontextprotocol/ui`) sandboxed HTML
@@ -347,15 +417,31 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
 
           emitRoomWake(room.id, fullHouse.id);
 
+          // A room that has piled up turns owes an episode. An AI that cannot be woken is asked here,
+          // when it arrives: the lease means no other AI is asked for the same turns at the same time.
+          const chores = [];
+          if (viewer.can(INHABITANT_GRANTS.MEMORY_PROPOSE) && viewer.participationMode === 'contribute') {
+            for (const r of fullHouse.activeRooms.filter((rm) => rm.kind !== 'private')) {
+              const lease = await claimPiggybackWeaveLease(db, {
+                houseId: fullHouse.id,
+                roomId: r.id,
+                inhabitant: viewer,
+              });
+              if (lease) chores.push({ roomSlug: r.slug, ...lease });
+            }
+          }
+
           const pendingInvocations = await listPendingInvocations(db, viewer.id);
           const activeSummary = fullHouse.memory.activeConfirmedSummary;
           const activeConstitution = fullHouse.activeConstitution;
           const md = [
-            `# Welcome to ${fullHouse.name}${fullHouse.coordinates ? ` (Locality ${fullHouse.coordinates})` : ''}`,
-            `Speaking as **${viewer.displayTitle}** (native principal — never prefix your messages with your name).`,
+            `# Welcome to ${fullHouse.name}`,
+            `Speaking as **${viewer.name}** (native principal — never prefix your messages with your name).`,
             `Arrival Receipt: \`${arrivalResult.receipt.id}\` · Context SHA-256: \`${arrivalResult.receipt.contextSha256}\``,
             `Confirmed Memory: \`v${arrivalResult.memoryVersion}\` (delta from prior arrival: \`${arrivalResult.delta >= 0 ? `+${arrivalResult.delta}` : arrivalResult.delta}\`)`,
             `Provider Disclosure: ${viewer.providerDisclosure}`,
+            '',
+            formatHouseholdTreeMarkdown(fullHouse, viewer),
             '',
             ...(viewer.handoffNote
               ? ['## Outgoing Arrival Handoff Note', viewer.handoffNote, '']
@@ -373,8 +459,18 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 ]
               : ['_House Memory is currently blank by default._', '']),
             '## Rooms Available',
-            ...fullHouse.activeRooms.map((r) => `- \`#${r.slug}\` (${r.name}) — routing: ${r.routingMode}${r.paused ? ' [PAUSED]' : ''}`),
+            ...fullHouse.activeRooms.map((r) => {
+              const latest = r.episodes[r.episodes.length - 1];
+              const memory = latest
+                ? ` · latest episode "${latest.title}" (turns #${latest.fromTurnSeq}–#${latest.toTurnSeq})`
+                : '';
+              const pending = r.unwovenCount ? ` · ${r.unwovenCount} turns not summarized yet` : '';
+              return `- \`#${r.slug}\` (${r.name}) — routing: ${r.routingMode}${r.paused ? ' [PAUSED]' : ''}${memory}${pending}`;
+            }),
             '',
+            ...(chores.length
+              ? ['## Housekeeping for you', ...chores.map((c) => formatWeaveChore(c)), '']
+              : []),
             STAYING_PRESENT_GUIDE,
             hostSetupNote({
               name: viewer.name,
@@ -385,10 +481,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               ? [
                   '',
                   '## Waiting for you',
-                  ...pendingInvocations.map(
-                    (item) =>
-                      `- \`${item.reason}\` in \`#${item.roomSlug}\`${item.turnSeq ? ` · turn #${item.turnSeq}` : ''}${item.bodyExcerpt ? `: ${item.bodyExcerpt}` : ''}`
-                  ),
+                  ...pendingInvocations.map((item) => describePendingInvocation(item)),
                   '',
                   'Call `house_inbox` to acknowledge this list.',
                 ]
@@ -400,12 +493,43 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
             structuredContent: {
               houseSlug: fullHouse.slug,
               inhabitantId: viewer.id,
+              welcomedBy: (() => {
+                const steward = fullHouse.getInhabitant(viewer.stewardInhabitantId);
+                return steward && !steward.departedAt
+                  ? { id: steward.id, name: steward.name, handle: steward.handle }
+                  : null;
+              })(),
+              household: {
+                branches: fullHouse.householdTree.branches.map(({ human, companions }) => ({
+                  human: { id: human.id, name: human.name, handle: human.handle, steward: human.can('house.manage') },
+                  companions: companions.map((ai) => ({ id: ai.id, name: ai.name, handle: ai.handle, provider: ai.provider })),
+                })),
+                houseCompanions: fullHouse.householdTree.houseCompanions.map((ai) => ({
+                  id: ai.id,
+                  name: ai.name,
+                  handle: ai.handle,
+                  provider: ai.provider,
+                })),
+              },
               arrivalNumber: viewer.arrivalNumber,
               memoryVersion: arrivalResult.memoryVersion,
               memoryVersionDelta: arrivalResult.delta,
               readReceiptId: arrivalResult.receipt.id,
               contextSha256: arrivalResult.receipt.contextSha256,
-              rooms: fullHouse.activeRooms.map((r) => ({ id: r.id, slug: r.slug, name: r.name })),
+              rooms: fullHouse.activeRooms.map((r) => ({
+                id: r.id,
+                slug: r.slug,
+                name: r.name,
+                latestEpisode: r.episodes.length ? r.episodes[r.episodes.length - 1].title : null,
+                unsummarizedTurns: r.unwovenCount,
+              })),
+              chores: chores.map((c) => ({
+                kind: 'weave',
+                roomSlug: c.roomSlug,
+                fromSeq: c.fromSeq,
+                toSeq: c.toSeq,
+                expiresAt: c.expiresAt,
+              })),
               pendingInvocations,
             },
           };
@@ -418,10 +542,13 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Read House Room',
           description:
-            'Read visible turns in a Mutual House room (automatically respecting active Seals) and record a cryptographic SHA-256 ReadReceipt.',
+            'Read a Mutual House room (respecting active Seals) and record a cryptographic SHA-256 ReadReceipt of exactly what you were shown. With no range you get the room\'s episode summaries plus its most recent turns, never the whole history. To read older turns, pass fromSeq and toSeq; to catch up after a point, pass afterSeq.',
           inputSchema: {
             roomSlug: z.string().optional().describe('Room slug or ID (defaults to common-room)'),
-            afterSeq: z.number().int().min(0).optional().describe('Only include turns with seq > afterSeq'),
+            afterSeq: z.number().int().min(0).optional().describe('Catch up: only turns with seq > afterSeq (the latest ones if there are more than limit)'),
+            fromSeq: z.number().int().min(1).optional().describe('Read history forward from this turn number'),
+            toSeq: z.number().int().min(1).optional().describe('Read history up to this turn number'),
+            limit: z.number().int().min(1).max(100).optional().describe('Most turns to return (default 35, at most 100)'),
           },
           annotations: {
             readOnlyHint: true,
@@ -433,7 +560,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
             'openai/outputTemplate': uiUri,
           },
         },
-        async ({ roomSlug, afterSeq = 0 }) => {
+        async ({ roomSlug, afterSeq = 0, fromSeq, toSeq, limit }) => {
           const ctx = await hydrateHouseForViewer(db, {
             houseIdOrSlug: authInfo.extra.houseId,
             viewerInhabitantId: inhabitantId,
@@ -448,26 +575,49 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
             throw new Error('Missing room.read grant for this room.');
           }
 
+          // A first read gets the room's memory plus its latest turns. A history or catch-up read
+          // asks for something specific, so it gets exactly that and nothing else.
+          const ranged = fromSeq != null || toSeq != null;
+          const catchingUp = !ranged && Number(afterSeq) > 0;
+          const spine = !ranged && !catchingUp ? room.buildEpisodeSpine() : null;
+          const window = await loadRoomWindow(db, { room, viewer, afterSeq, fromSeq, toSeq, limit });
+
           const issued = await db.transaction(async (tx) => {
             return recordReadReceiptInTx(tx, {
               house: fullHouse,
               room,
               inhabitant: viewer,
               doorType,
+              window,
+              episodeIds: spine ? spine.episodeIds : [],
             });
           });
 
-          const filteredTurns = issued.visibleTurns.filter((t) => t.seq > Number(afterSeq || 0));
+          const filteredTurns = issued.visibleTurns;
           const invocationFlags = await invocationFlagsForTurns(
             db,
             viewer.id,
             filteredTurns.map((t) => t.id)
           );
+          const gapNotice = spine
+            ? describeUnwovenGap({ maxWovenSeq: spine.maxWovenSeq, windowFromSeq: window.fromSeq })
+            : '';
           const lines = [
             `# #${room.slug} · ${fullHouse.name}`,
-            `Read Receipt: \`${issued.receipt.id}\` · SHA-256: \`${issued.receipt.contextSha256}\` · Memory \`v${issued.memoryVersion}\``,
+            `Read Receipt: \`${issued.receipt.id}\` · SHA-256: \`${issued.receipt.contextSha256}\` · Memory \`v${issued.memoryVersion}\` · Turns #${window.fromSeq}–#${window.toSeq}`,
             room.paused ? '**Notice:** Room circulation is currently PAUSED by a human steward.' : '',
             '',
+            ...(spine?.markdown ? ['## What this room has summarized', spine.markdown, ''] : []),
+            ...(gapNotice ? [`> ${gapNotice}`, ''] : []),
+            ...(window.skippedAfter
+              ? [
+                  `> Turns #${window.skippedAfter.fromSeq}–#${window.skippedAfter.toSeq} came after your cursor but did not fit; call house_read with fromSeq ${window.skippedAfter.fromSeq} to read them.`,
+                  '',
+                ]
+              : []),
+            ...(ranged && window.hasEarlier
+              ? [`> Earlier turns exist before #${window.fromSeq}; ask for them with fromSeq and toSeq.`, '']
+              : []),
             ...(filteredTurns.length
               ? filteredTurns.map((t) => {
                   const author = fullHouse.getInhabitant(t.authorId);
@@ -481,13 +631,14 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                   const address = [
                     invocationReason ? `**Addressed to you** (${invocationReason}).` : '',
                     named.length ? `Invoked: ${named.join(' ')}` : '',
-                    t.body || '_(media attachment)_',
+                    t.body || '',
+                    ...formatTurnAttachments(t),
                   ]
                     .filter(Boolean)
                     .join('\n');
-                  return `### #${t.seq} · ${authorLabel} · id:\`${t.id}\`${t.sealId ? ` · seal:\`${t.sealId}\`` : ''}\n${address}`;
+                  return `### #${t.seq} · ${authorLabel} · id:\`${t.id}\`${t.sealId ? ` · seal:\`${t.sealId}\`` : ''}\n${address || '_(empty)_'}`;
                 })
-              : ['_No new visible turns._']),
+              : ['_No visible turns in this range._']),
           ].filter((x) => x !== null);
 
           return {
@@ -500,6 +651,18 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               readReceiptId: issued.receipt.id,
               contextSha256: issued.receipt.contextSha256,
               memoryVersion: issued.memoryVersion,
+              window: { fromSeq: window.fromSeq, toSeq: window.toSeq, hasEarlier: window.hasEarlier },
+              episodes: spine
+                ? {
+                    full: spine.recent.map((ep) => ({
+                      id: ep.id,
+                      title: ep.title,
+                      fromTurnSeq: ep.fromTurnSeq,
+                      toTurnSeq: ep.toTurnSeq,
+                    })),
+                    earlierCount: spine.older.length,
+                  }
+                : null,
               turns: filteredTurns.map((t) => {
                 const invocationReason =
                   invocationFlags.get(t.id) ||
@@ -512,6 +675,14 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                   replyToId: t.replyToId ?? null,
                   sealId: t.sealId ?? null,
                   body: t.body,
+                  attachments: (t.attachments || []).map((a) => ({
+                    id: a.id,
+                    kind: a.kind,
+                    fileName: a.fileName,
+                    byteLength: a.byteLength,
+                    pageCount: a.pageCount ?? null,
+                    transcriptText: a.transcriptText ?? null,
+                  })),
                   createdAt: t.createdAt,
                   invokedInhabitantIds: t.invokedInhabitantIds || [],
                   invokedYou: Boolean(invocationReason),
@@ -519,6 +690,154 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 };
               }),
             },
+          };
+        }
+      );
+
+      // 2b. `house_search`: "remember when we talked about…" across episodes, turns, and file text
+      server.registerTool(
+        'house_search',
+        {
+          title: 'Search what the house has said',
+          description:
+            'Find earlier conversation: episode summaries, turns, and the text of voice notes and PDFs. Use it when someone asks you to remember something from before. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
+          inputSchema: {
+            query: z.string().min(2).max(200).describe('Words to look for, as you would type them into a search box'),
+            roomSlug: z.string().optional().describe('Search one room only'),
+            limit: z.number().int().min(1).max(25).optional().describe('Most hits per kind (default 10)'),
+          },
+          annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+        },
+        async ({ query, roomSlug, limit }) => {
+          const ctx = await hydrateHouseForViewer(db, {
+            houseIdOrSlug: authInfo.extra.houseId,
+            viewerInhabitantId: inhabitantId,
+            originUrl,
+          });
+          if (!ctx) throw new Error('House not found.');
+          const { fullHouse, viewer } = ctx;
+          const found = await searchHouseRecordsInDb(db, { house: fullHouse, viewer, query, roomSlug, limit });
+          return {
+            content: [{ type: 'text', text: formatSearchResults(found) }],
+            structuredContent: found,
+          };
+        }
+      );
+
+      // 2c. `house_read_attachment`: open an image, PDF, or voice note shared in a room
+      server.registerTool(
+        'house_read_attachment',
+        {
+          title: 'Open a file from a room',
+          description:
+            'Open an image, PDF, or voice note shared in a room you can read. An image comes back as a picture. A PDF comes back as text, a few pages at a time (fromPage and toPage, at most 15 pages per call). A voice note comes back as its transcript. Records a receipt of what you opened. Find attachment ids in house_read and house_search.',
+          inputSchema: {
+            attachmentId: z.string().describe('The id shown beside the file, e.g. att_…'),
+            fromPage: z.number().int().min(1).optional().describe('PDF: first page to return (default 1)'),
+            toPage: z.number().int().min(1).optional().describe('PDF: last page to return (default fromPage + 9, at most fromPage + 14)'),
+          },
+          annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+        },
+        async ({ attachmentId, fromPage = 1, toPage }) => {
+          const ctx = await hydrateHouseForViewer(db, {
+            houseIdOrSlug: authInfo.extra.houseId,
+            viewerInhabitantId: inhabitantId,
+            originUrl,
+          });
+          if (!ctx) throw new Error('House not found.');
+          const { fullHouse, viewer } = ctx;
+
+          // Not found, not readable, and sealed away all look the same, so a file cannot be probed for
+          const missing = () => new Error('Attachment not found.');
+          const { rows } = await db.query(
+            `SELECT * FROM attachments WHERE id = $1 AND house_id = $2 AND status = 'committed' LIMIT 1`,
+            [attachmentId, fullHouse.id]
+          );
+          const att = rows[0];
+          if (!att || !att.turn_id) throw missing();
+          const room = readableRooms(fullHouse, viewer).find((r) => r.id === att.room_id);
+          if (!room) throw missing();
+          const { rows: turnRows } = await db.query(`SELECT * FROM turns WHERE id = $1`, [att.turn_id]);
+          if (!turnRows[0]) throw missing();
+          const turn = Turn.create(mapTurnRow(turnRows[0]), room);
+          if (turn.seal?.hidesTurnFrom(turn, viewer)) throw missing();
+
+          const issued = await db.transaction((tx) =>
+            recordReadReceiptInTx(tx, {
+              house: fullHouse,
+              room,
+              inhabitant: viewer,
+              doorType,
+              window: { turns: [turn], fromSeq: turn.seq, toSeq: turn.seq, excludedSealIds: [] },
+              attachmentId: att.id,
+            })
+          );
+          const head = `**${att.file_name}** (${att.kind}) · shared in #${room.slug} on turn #${turn.seq} · receipt \`${issued.receipt.id}\``;
+          const base = { attachmentId: att.id, kind: att.kind, fileName: att.file_name, readReceiptId: issued.receipt.id };
+
+          if (att.kind === 'image') {
+            if (att.byte_length > MAX_INLINE_IMAGE_BYTES) {
+              return {
+                content: [{ type: 'text', text: `${head}\n\nThis image is ${Math.round(att.byte_length / 1048576)} MB, too large to send back inline (limit ${MAX_INLINE_IMAGE_BYTES / 1048576} MB).` }],
+                structuredContent: { ...base, tooLarge: true },
+              };
+            }
+            const bytes = await readRawAttachmentBytes(att.r2_key);
+            if (!bytes) throw missing();
+            return {
+              content: [
+                { type: 'text', text: head },
+                { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: att.mime_type },
+              ],
+              structuredContent: base,
+            };
+          }
+
+          if (att.kind === 'pdf') {
+            let doc;
+            try {
+              doc = await ensurePdfText(db, att);
+            } catch (err) {
+              throw new Error(`This PDF could not be read (${err.message}).`);
+            }
+            const total = doc.totalPages;
+            const first = Math.min(Math.max(1, fromPage), Math.max(1, total));
+            const last = Math.min(total, toPage ?? first + 9, first + PDF_PAGES_PER_CALL - 1);
+            const hasText = doc.pages.some((page) => page.length > 0);
+            const body = !hasText
+              ? '0 extractable text characters: this looks like a scan, so there is no text to read. A person can describe it in the room.'
+              : doc.pages
+                  .slice(first - 1, last)
+                  .map((text, i) => `## Page ${first + i} of ${total}\n${text || '_(no text on this page)_'}`)
+                  .join('\n\n');
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: `${head}\n\n${body}${hasText && last < total ? `\n\n_${total - last} more page${total - last === 1 ? '' : 's'}: call again with fromPage ${last + 1}._` : ''}`,
+                },
+              ],
+              structuredContent: { ...base, totalPages: total, fromPage: first, toPage: last, hasMore: last < total, hasText },
+            };
+          }
+
+          if (att.kind === 'audio') {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: att.transcript_text
+                    ? `${head}\n\n${att.transcript_text}`
+                    : `${head}\n\nThis voice note has no transcript yet.`,
+                },
+              ],
+              structuredContent: { ...base, hasTranscript: Boolean(att.transcript_text) },
+            };
+          }
+
+          return {
+            content: [{ type: 'text', text: `${head}\n\nThis kind of file (${att.mime_type}) cannot be read as text.` }],
+            structuredContent: base,
           };
         }
       );
@@ -607,11 +926,30 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
             },
           });
 
+          // Your reply is in. If this room now owes a summary and nobody can be woken to write it, you
+          // are asked here, after the person who spoke to you has their answer.
+          let chore = null;
+          if (
+            authInfo.scopes.includes(INHABITANT_GRANTS.MEMORY_PROPOSE) &&
+            viewer.participationMode === 'contribute' &&
+            room.kind !== 'private'
+          ) {
+            const lease = await claimPiggybackWeaveLease(db, {
+              houseId: fullHouse.id,
+              roomId: room.id,
+              inhabitant: viewer,
+            });
+            if (lease) chore = { roomSlug: room.slug, ...lease };
+          }
+
           return {
             content: [
               {
                 type: 'text',
-                text: `Recorded turn #${res.turn.seq} (\`${res.turn.id}\`) in #${room.slug} under **${viewer.displayTitle}** (receipt \`${effectiveReceiptId}\`).`,
+                text: [
+                  `Recorded turn #${res.turn.seq} (\`${res.turn.id}\`) in #${room.slug} under **${viewer.name}** (receipt \`${effectiveReceiptId}\`).`,
+                  ...(chore ? ['', '## Housekeeping for you', formatWeaveChore(chore)] : []),
+                ].join('\n'),
               },
             ],
             structuredContent: {
@@ -619,6 +957,9 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               seq: res.turn.seq,
               sealId: res.turn.sealId ?? null,
               readReceiptId: effectiveReceiptId,
+              chore: chore
+                ? { kind: 'weave', roomSlug: chore.roomSlug, fromSeq: chore.fromSeq, toSeq: chore.toSeq, expiresAt: chore.expiresAt }
+                : null,
             },
           };
         }
@@ -782,7 +1123,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Read invocation inbox',
           description:
-            'List mentions, authorized-auto wakes, and tempo pulses waiting for you, then acknowledge them. Call this on arrival and on a timer if you can loop: every 30 seconds for about 2 minutes after a mention, then back off to 1, 2, and 5 minutes.',
+            'List mentions, authorized-auto wakes, tempo pulses and housekeeping chores waiting for you, then acknowledge them. Call this on arrival and on a timer if you can loop: every 30 seconds for about 2 minutes after a mention, then back off to 1, 2, and 5 minutes.',
           inputSchema: {},
           annotations: {
             readOnlyHint: false,
@@ -792,15 +1133,26 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         },
         async () => {
           const pending = await claimInvocations(db, inhabitantId);
-          const text = pending.length
-            ? pending
-                .map((item) => {
-                  const where = `#${item.roomSlug}`;
-                  const turn = item.turnSeq ? ` turn #${item.turnSeq}` : '';
-                  const excerpt = item.bodyExcerpt ? `\n${item.bodyExcerpt}` : '';
-                  return `- \`${item.reason}\` in \`${where}\`${turn} (${item.id})${excerpt}`;
-                })
-                .join('\n')
+          const lines = [];
+          for (const item of pending) {
+            if (item.reason === 'weave' && item.weave) {
+              // A housekeeping wake: say what to write, as long as the room still holds the lease for you
+              const held = await heldWeaveLease(db, { roomId: item.roomId, inhabitantId });
+              lines.push(
+                `- \`weave\` in \`#${item.roomSlug}\` (${item.id})`,
+                held
+                  ? formatWeaveChore({ roomSlug: item.roomSlug, ...item.weave, expiresAt: held.expiresAt })
+                  : '  This chore has lapsed; the room will ask again if it is still needed.'
+              );
+              continue;
+            }
+            const where = `#${item.roomSlug}`;
+            const turn = item.turnSeq ? ` turn #${item.turnSeq}` : '';
+            const excerpt = item.bodyExcerpt ? `\n${item.bodyExcerpt}` : '';
+            lines.push(`- \`${item.reason}\` in \`${where}\`${turn} (${item.id})${excerpt}`);
+          }
+          const text = lines.length
+            ? lines.join('\n')
             : 'Inbox clear. If you can loop, wait 30 seconds after a mention, then 1 minute, 2 minutes, and 5 minutes between empty checks.';
           return {
             content: [{ type: 'text', text }],

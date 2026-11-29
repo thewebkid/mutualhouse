@@ -19,7 +19,7 @@ const isAi = computed(() => props.inhabitant?.kind === 'ai');
 const title = computed(() => {
   const inh = props.inhabitant;
   if (!inh) return 'Unknown inhabitant';
-  return isAi.value ? `${inh.displayTitle ?? inh.name} · AI inhabitant` : `${inh.name} · human inhabitant`;
+  return isAi.value ? `${inh.name} · AI inhabitant` : `${inh.name} · human inhabitant`;
 });
 
 const missed = ref(false);

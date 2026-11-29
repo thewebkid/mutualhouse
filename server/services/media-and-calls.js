@@ -234,6 +234,45 @@ export async function readRawAttachmentBytes(r2Key) {
   return new Uint8Array(fs.readFileSync(filePath));
 }
 
+// ---------------------------------------------------------------------------
+// PDF text: extracted once, kept on the attachment, so it can be read by page and searched
+// ---------------------------------------------------------------------------
+
+/** Pages are stored in `transcript_text` joined by a form feed, which full-text search treats as whitespace. */
+const PDF_PAGE_BREAK = '\f';
+
+/** Per-page text of a PDF. A page with no selectable text (a scan) comes back as an empty string. */
+export async function extractPdfPages(bytes) {
+  const { extractText, getDocumentProxy } = await import('unpdf');
+  const pdf = await getDocumentProxy(new Uint8Array(bytes));
+  const { totalPages, text } = await extractText(pdf, { mergePages: false });
+  return { totalPages, pages: (Array.isArray(text) ? text : [text]).map((page) => String(page || '').trim()) };
+}
+
+/**
+ * The text of a committed PDF attachment, extracted from private storage on first use and cached on
+ * the row (`transcript_text` plus `page_count`). Returns null for anything that is not a PDF.
+ * A PDF with no selectable text caches an empty string, so it is not re-read every time.
+ */
+export async function ensurePdfText(db, attachmentRow) {
+  if (!attachmentRow || attachmentRow.kind !== 'pdf') return null;
+  if (attachmentRow.transcript_text != null && attachmentRow.page_count != null) {
+    return {
+      totalPages: attachmentRow.page_count,
+      pages: attachmentRow.transcript_text.split(PDF_PAGE_BREAK),
+    };
+  }
+  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key);
+  if (!bytes || bytes.byteLength === 0) throw new Error('The PDF is not in storage.');
+  const { totalPages, pages } = await extractPdfPages(bytes);
+  await db.query(`UPDATE attachments SET transcript_text = $1, page_count = $2 WHERE id = $3`, [
+    pages.join(PDF_PAGE_BREAK),
+    totalPages,
+    attachmentRow.id,
+  ]);
+  return { totalPages, pages };
+}
+
 export function mapAttachmentRow(row, signedUrl = null) {
   return {
     id: row.id,
@@ -247,6 +286,7 @@ export function mapAttachmentRow(row, signedUrl = null) {
     durationMs: row.duration_ms,
     width: row.width,
     height: row.height,
+    pageCount: row.page_count ?? null,
     transcriptText: row.transcript_text,
     transcriptTurnId: row.transcript_turn_id,
     signedUrl,

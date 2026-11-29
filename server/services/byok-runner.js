@@ -1,4 +1,6 @@
 import { normalizeByokProvider } from '../../shared/lib/ai-hosts.js';
+import { formatHouseholdTreeMarkdown } from '../../shared/models/house.js';
+import { TAIL_TURNS, describeUnwovenGap, formatTurnAttachments, loadRoomWindow } from './room-window.js';
 import { decryptSecret, randomId } from './crypto.js';
 import { hydrateHouseForViewer } from './house-service.js';
 import { executeRoomCommand, recordReadReceiptInTx } from './room-commands.js';
@@ -54,34 +56,43 @@ async function invokeSingleByokInhabitant(db, { houseId, roomId, inhabitantId, o
   const room = fullHouse.getRoom(roomId);
   if (!room || (room.paused && !allowPaused)) return null;
 
+  // The model is shown the room's summarized memory and its latest turns: bounded however long the room runs
+  const window = await loadRoomWindow(db, { room, viewer, limit: TAIL_TURNS });
+  const spine = room.buildEpisodeSpine();
   const issued = await db.transaction((tx) =>
     recordReadReceiptInTx(tx, {
       house: fullHouse,
       room,
       inhabitant: viewer,
       doorType: 'byok_hosted',
+      window,
+      episodeIds: spine.episodeIds,
     })
   );
 
   const activeSummary = fullHouse.memory.activeConfirmedSummary;
   const activeConstitution = fullHouse.activeConstitution;
   const latestTurn = issued.visibleTurns[issued.visibleTurns.length - 1] ?? null;
+  const gapNotice = describeUnwovenGap({ maxWovenSeq: spine.maxWovenSeq, windowFromSeq: window.fromSeq });
 
   const systemText = [
-    `You are ${viewer.name} (Arrival ${String(viewer.arrivalNumber).padStart(3, '0')}), an AI inhabitant inside the Mutual House "${fullHouse.name}".`,
+    `You are ${viewer.name}, an AI inhabitant inside the Mutual House "${fullHouse.name}".`,
     `Never prefix your response with "${viewer.name} here:" or similar; the House attributes your words directly to your principal identity.`,
+    formatHouseholdTreeMarkdown(fullHouse, viewer),
     creds.systemPrompt ? `Orientation notes: ${creds.systemPrompt}` : '',
     activeConstitution?.body ? `Active House Constitution:\n${activeConstitution.body}` : '',
     activeSummary?.arc ? `Confirmed Living Summary (v${activeSummary.version}):\n${activeSummary.arc}` : '',
+    spine.markdown ? `What this room has summarized:\n${spine.markdown}` : '',
+    gapNotice ? gapNotice.replace(/ Call house_read.*$/, '') : '',
   ]
     .filter(Boolean)
     .join('\n\n');
 
   const transcriptPrompt = issued.visibleTurns
-    .slice(-24)
     .map((t) => {
       const name = fullHouse.getInhabitant(t.authorId)?.name ?? t.authorId;
-      return `[#${t.seq} · ${name}]: ${t.body || '(attachment)'}`;
+      const content = [t.body || '', ...formatTurnAttachments(t)].filter(Boolean).join('\n');
+      return `[#${t.seq} · ${name}]: ${content || '(empty)'}`;
     })
     .join('\n\n');
 

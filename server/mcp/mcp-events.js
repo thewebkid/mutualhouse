@@ -129,6 +129,7 @@ export async function dispatchMcpEventSubscriptions(db, targets, context) {
         reason: target.reason,
         room: context.room,
         turn: context.turn,
+        ...(context.weave ? { weave: { fromSeq: context.weave.fromSeq, toSeq: context.weave.toSeq } } : {}),
         inhabitantId: target.inhabitantId,
       },
       cursor: null,

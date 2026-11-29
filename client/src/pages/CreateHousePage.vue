@@ -5,14 +5,12 @@ import { slugify } from '@shared/lib/model-util.js';
 import { createNewHouse } from '../lib/mut/house-orchestration.js';
 import PorchHeader from '../components/PorchHeader.vue';
 import AppIcon from '../components/AppIcon.vue';
-import HelpTip from '../components/HelpTip.vue';
 
 const route = useRoute();
 const router = useRouter();
 
 const name = ref(typeof route.query.name === 'string' ? route.query.name : '');
 const slug = ref(slugify(name.value));
-const coordinates = ref(typeof route.query.coordinates === 'string' ? route.query.coordinates : '');
 const purpose = ref('');
 const slugTouched = ref(false);
 const busy = ref(false);
@@ -36,7 +34,6 @@ async function submit() {
     const house = await createNewHouse({
       name: name.value.trim(),
       slug: cleanSlug.value,
-      coordinates: coordinates.value.trim(),
       purpose: purpose.value.trim(),
     });
     router.push({ name: 'house-shell', params: { slug: house.slug } });
@@ -94,29 +91,6 @@ async function submit() {
                 @input="onSlugInput"
               />
               <p class="field-hint">Your house lives at mutualhouse.org/house/<strong>{{ cleanSlug || '…' }}</strong> — lowercase letters, numbers and dashes.</p>
-            </div>
-
-            <div class="field">
-              <label class="field-label label-row" for="house-coords">
-                Provenance coordinates <span class="muted">(optional)</span>
-                <HelpTip title="What are provenance coordinates?">
-                  <p>
-                    Some houses carry a number that marks where they come from in a larger story — a locality like
-                    <strong>0002</strong>. It's a record of origin, never a ranking.
-                  </p>
-                  <p>Most houses skip this. You can always add it later from Housekeeping.</p>
-                </HelpTip>
-              </label>
-              <input
-                id="house-coords"
-                v-model="coordinates"
-                class="field-control field-control--mono"
-                type="text"
-                maxlength="16"
-                placeholder="e.g. 0002"
-                autocomplete="off"
-              />
-              <p class="field-hint">Numbering is a deliberate decision, not an assumption.</p>
             </div>
 
             <div class="field field--full">
