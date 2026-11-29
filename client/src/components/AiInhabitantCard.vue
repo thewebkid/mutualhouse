@@ -77,6 +77,7 @@ import {
   setInhabitantParticipation,
 } from '../lib/mut/house-orchestration.js';
 import { BYOK_PROVIDERS, buildWebhookPrompt, normalizeByokProvider, wakeHostFor } from '@shared/lib/ai-hosts.js';
+import { canConfigureAi, canModerateAiParticipation } from '@shared/models/inhabitant.js';
 import AiWakeForm, { hostHasWakeFields, wakeSectionTitle } from './AiWakeForm.vue';
 import AppIcon from './AppIcon.vue';
 import ParticipationChoice from './ParticipationChoice.vue';
@@ -87,13 +88,12 @@ import InhabitantMark from './InhabitantMark.vue';
 const props = defineProps({
   house: { type: Object, required: true },
   inhabitant: { type: Object, required: true },
-  canManage: { type: Boolean, default: false },
 });
 
 const busy = ref('');
 const departArmed = ref(false);
 
-const arrival = reactive({ arrivalNumber: 1, handoffNote: '' });
+const arrival = reactive({ handoffNote: '' });
 const signature = reactive({
   name: '',
   handle: '',
@@ -108,7 +108,6 @@ const departNote = ref('');
 watch(
   () => props.inhabitant,
   (ai) => {
-    arrival.arrivalNumber = ai.arrivalNumber ?? 1;
     arrival.handoffNote = ai.handoffNote ?? '';
     signature.name = ai.name ?? '';
     signature.handle = ai.handle ?? '';
@@ -167,10 +166,6 @@ function revokeKey(prefix) {
   });
 }
 
-function nextArrival() {
-  arrival.arrivalNumber = Number(props.inhabitant.arrivalNumber ?? 1) + 1;
-}
-
 function saveSignature() {
   run('signature', async () => {
     const res = await api.updateInhabitant(props.inhabitant.id, {
@@ -189,11 +184,10 @@ function saveSignature() {
 function saveArrival() {
   run('arrival', async () => {
     const res = await api.updateInhabitant(props.inhabitant.id, {
-      arrivalNumber: Number(arrival.arrivalNumber) || 1,
       handoffNote: arrival.handoffNote,
     });
     if (res?.inhabitant) props.house.upsertInhabitant(res.inhabitant);
-    showNotice(`${props.inhabitant.name} arrival record saved.`);
+    showNotice(`${props.inhabitant.name} handoff note saved.`);
   });
 }
 
@@ -204,18 +198,20 @@ function saveByok() {
   });
 }
 
-const canTend = computed(
-  () => props.canManage || (Boolean(props.house.viewer?.id) && props.house.viewer.id === props.inhabitant.stewardInhabitantId)
-);
-// A lock set by the house stewards holds for everyone who does not manage the house
-const participationDisabled = computed(
-  () => busy.value === 'participation' || (props.inhabitant.participationLocked && !props.canManage)
-);
+// Package deal: connection, keys, webhook, profile and removal belong to the human who welcomed this AI
+// (or, for an AI no human tends, to the house stewards).
+const canManage = computed(() => canConfigureAi(props.house.viewer, props.inhabitant));
+// Grounding an AI (read-only) is also open to any house steward, so floor safety never waits on its owner.
+const canTend = computed(() => canModerateAiParticipation(props.house.viewer, props.inhabitant));
+const participationDisabled = computed(() => busy.value === 'participation' || !canTend.value);
 
 function changeParticipation(mode) {
   if (mode === props.inhabitant.participationMode) return;
   run('participation', async () => {
-    await setInhabitantParticipation(props.inhabitant.id, { mode });
+    // A steward grounding someone else's AI locks it, so it stays grounded until a steward lifts it
+    const payload = { mode };
+    if (!canManage.value) payload.locked = mode === 'readonly';
+    await setInhabitantParticipation(props.inhabitant.id, payload);
     showNotice(mode === 'readonly' ? `${props.inhabitant.name} now reads only.` : `${props.inhabitant.name} can contribute.`);
   });
 }
@@ -277,7 +273,7 @@ function depart() {
     <header class="row row--wrap">
       <InhabitantMark :inhabitant="inhabitant" />
       <div class="row-grow">
-        <p class="label">{{ inhabitant.displayTitle }}</p>
+        <p class="label">{{ inhabitant.name }}</p>
         <p class="meta">
           <span class="presence-dot" :class="presenceClass"></span>
           {{ inhabitant.departedAt ? 'Departed' : doorOpen ? inhabitant.presenceLabel : 'Not connected yet' }}
@@ -291,14 +287,16 @@ function depart() {
 
     <p class="meta">{{ inhabitant.providerDisclosure }}</p>
 
-    <div v-if="canTend && !inhabitant.departedAt" class="stack stack--tight">
+    <div v-if="(canTend || canManage) && !inhabitant.departedAt" class="stack stack--tight">
       <p class="subhead">How it takes part</p>
       <ParticipationChoice
         :model-value="inhabitant.participationMode"
         :disabled="participationDisabled"
         @update:model-value="changeParticipation"
       />
-      <p v-if="inhabitant.participationLocked && !canManage" class="field-hint">The house stewards have set this one.</p>
+      <p v-if="inhabitant.stewardLocked && !canTend" class="field-hint">
+        A house steward has set this one to read-only. Ask a steward to lift it.
+      </p>
     </div>
 
     <div v-if="inhabitant.departedAt" class="stack stack--tight">
@@ -456,22 +454,8 @@ function depart() {
     </div>
 
     <details v-if="!inhabitant.departedAt" class="fold">
-      <summary class="subhead">Arrival &amp; handoff</summary>
+      <summary class="subhead">Handoff note</summary>
       <form class="form-grid" @submit.prevent="saveArrival">
-        <div class="field">
-          <label class="field-label" :for="`arr-${inhabitant.id}`">Arrival number</label>
-          <div class="row">
-            <input
-              :id="`arr-${inhabitant.id}`"
-              v-model.number="arrival.arrivalNumber"
-              class="field-control"
-              type="number"
-              min="1"
-              :disabled="!canManage"
-            />
-            <button type="button" class="btn btn--sm" :disabled="!canManage" @click="nextArrival">Next arrival</button>
-          </div>
-        </div>
         <div class="field field--full">
           <label class="field-label" :for="`handoff-${inhabitant.id}`">Handoff note for the next arrival</label>
           <textarea
@@ -484,7 +468,7 @@ function depart() {
           ></textarea>
         </div>
         <div v-if="canManage" class="action-row action-row--end field--full">
-          <button type="submit" class="btn btn--sm btn--primary" :disabled="busy === 'arrival'">Save arrival record</button>
+          <button type="submit" class="btn btn--sm btn--primary" :disabled="busy === 'arrival'">Save handoff note</button>
         </div>
       </form>
     </details>

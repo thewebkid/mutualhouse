@@ -16,20 +16,37 @@ import {
   trackDelivery,
 } from './invocations.js';
 import { dispatchMcpEventSubscriptions } from '../mcp/mcp-events.js';
+import { issueWeaveLeaseForRoom } from './memory-service.js';
 
 /**
- * Atomically computes and inserts a byte-for-byte SHA-256 `ReadReceipt` inside `tx`
- * over the exact ordered visible turns, confirmed House Memory version, active
- * Constitution version, and provider disclosure served to `inhabitant`.
+ * Atomically computes and inserts a byte-for-byte SHA-256 `ReadReceipt` inside `tx`.
+ *
+ * A receipt describes the window an inhabitant was shown, never the whole room: the exact visible
+ * turns in `window` (their digests), which episodes were delivered, the House Memory and
+ * Constitution versions, any seals that held turns back, and the attachment inspected, if any.
+ * Its size follows the window, not the room's history.
+ *
+ * Without a `window` the receipt covers the turns this room holds in memory (its recent tail).
+ * Callers that read a specific slice from the database pass that slice here.
+ *
+ * @param {object} [window]
+ * @param {Array}  window.turns            visible Turn models actually delivered, in seq order
+ * @param {number} window.fromSeq          first seq fetched
+ * @param {number} window.toSeq            last seq fetched
+ * @param {string[]} [window.excludedSealIds]
  */
 export async function recordReadReceiptInTx(
   tx,
-  { house, room, inhabitant, doorType = 'mcp_oauth' }
+  { house, room, inhabitant, doorType = 'mcp_oauth', window = null, episodeIds = [], attachmentId = null }
 ) {
-  const visibleTurns = room.visibleTurnsFor(inhabitant);
-  const excludedSealIds = room.seals
-    .filter((s) => s.isSealed && room.turns.some((t) => s.hidesTurnFrom(t, inhabitant)))
-    .map((s) => s.id);
+  const visibleTurns = window ? window.turns : room.visibleTurnsFor(inhabitant);
+  const windowFromSeq = window ? window.fromSeq : room.turns[0]?.seq ?? 0;
+  const windowToSeq = window ? window.toSeq : room.turns[room.turns.length - 1]?.seq ?? 0;
+  const excludedSealIds = window
+    ? window.excludedSealIds ?? []
+    : room.seals
+        .filter((s) => s.isSealed && room.turns.some((t) => s.hidesTurnFrom(t, inhabitant)))
+        .map((s) => s.id);
 
   const memoryVersion = house.memory?.activeMemoryVersion ?? 0;
   const constitutionVersion = house.activeConstitution?.version ?? 0;
@@ -46,6 +63,10 @@ export async function recordReadReceiptInTx(
     inhabitantId: inhabitant.id,
     memoryVersion,
     constitutionVersion,
+    episodeIds,
+    windowFromSeq,
+    windowToSeq,
+    attachmentId,
     excludedSealIds,
     turns: turnDigests,
   });
@@ -56,8 +77,9 @@ export async function recordReadReceiptInTx(
   const { rows } = await tx.query(
     `INSERT INTO read_receipts (
       id, house_id, room_id, inhabitant_id, door_type, turn_ids, turn_digests,
-      memory_version, constitution_version, excluded_seal_ids, context_sha256, provider_disclosure
-    ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12)
+      memory_version, constitution_version, excluded_seal_ids, context_sha256, provider_disclosure,
+      window_from_seq, window_to_seq, episode_ids, attachment_id
+    ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12,$13,$14,$15::jsonb,$16)
     RETURNING *`,
     [
       receiptId,
@@ -72,6 +94,10 @@ export async function recordReadReceiptInTx(
       JSON.stringify(excludedSealIds),
       contextSha256,
       disclosure,
+      windowFromSeq,
+      windowToSeq,
+      JSON.stringify(episodeIds),
+      attachmentId,
     ]
   );
 
@@ -572,10 +598,17 @@ export async function executeRoomCommand(
       .catch((err) => console.warn('[byok-runner]', err)));
   }
 
+  // A room that has piled up turns owes an episode. If someone can be woken to write it, ask them now.
+  if (type === 'turn.post' && !txResult.deduplicated) {
+    trackDelivery(
+      issueWeaveLeaseForRoom(db, { houseId, roomId, originUrl }).catch((err) => console.warn('[weave]', err))
+    );
+  }
+
   return txResult;
 }
 
-async function fetchSealTurnsInTx(tx, sealId, originUrl = '') {
+export async function fetchSealTurnsInTx(tx, sealId, originUrl = '') {
   const { rows: sRows } = await tx.query(`SELECT prompt_turn_id FROM seals WHERE id = $1`, [
     sealId,
   ]);

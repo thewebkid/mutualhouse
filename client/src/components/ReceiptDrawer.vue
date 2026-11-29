@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
-import { canManageAi } from '@shared/models/inhabitant.js';
+import { canConfigureAi } from '@shared/models/inhabitant.js';
 import { globalState, showError } from '../lib/state.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { importRoomPacket, issueRoomPacket } from '../lib/mut/house-orchestration.js';
@@ -52,13 +52,16 @@ const receipt = computed(() => linkedReceipt.value ?? nearestReceipt.value);
 const receiptTurns = computed(() => {
   const r = receipt.value;
   if (!r || !props.room) return [];
+  // A receipt describes a window, and its turns may be older than what the room has loaded. The digests
+  // carry each turn's seq and body hash, so the receipt reads fully even when the turns themselves do not.
   return r.turnIds.map((id, i) => {
     const t = props.room.getTurn(id);
+    const d = r.turnDigests.find((digest) => digest?.id === id) ?? r.turnDigests[i] ?? null;
     return {
       id,
-      seq: t?.seq ?? '?',
-      author: t?.author?.name ?? 'Unknown',
-      digest: r.turnDigests[i] ?? '',
+      seq: d?.seq ?? t?.seq ?? '?',
+      author: t?.author?.name ?? '',
+      digest: d?.bodySha256 ?? '',
     };
   });
 });
@@ -73,7 +76,7 @@ const driftLabel = computed(() => {
 // Door 3 manual packets
 // ---------------------------------------------------------------------------
 
-const ais = computed(() => props.house.aiInhabitants.filter((a) => canManageAi(props.house.viewer, a)));
+const ais = computed(() => props.house.aiInhabitants.filter((a) => canConfigureAi(props.house.viewer, a)));
 const packetInhabitantId = ref('');
 const packetKind = ref('contribution');
 const packetMarkdown = ref('');
@@ -148,7 +151,8 @@ async function importPacket() {
 
 const summary = computed(() => props.house.memory?.activeConfirmedSummary ?? null);
 const draft = computed(() => props.house.memory?.pendingDraftSummary ?? null);
-const unwovenCount = computed(() => props.room?.unwovenTurns?.length ?? 0);
+// Counted from the room's sequence: only its recent turns are loaded here
+const unwovenCount = computed(() => props.room?.unwovenCount ?? 0);
 
 function openMemoryView() {
   ui.activeHouseView = 'memory';
@@ -209,6 +213,18 @@ function openMemoryView() {
             <dd>
               <span class="badge" :class="turn.packetDrift ? 'badge--warn' : 'badge--ok'">{{ driftLabel }}</span>
             </dd>
+          </template>
+          <template v-if="receipt.windowLabel">
+            <dt>Turns shown</dt>
+            <dd>{{ receipt.windowLabel }}<template v-if="receiptTurns.length"> · {{ receiptTurns.length }} visible</template></dd>
+          </template>
+          <template v-if="receipt.episodeIds?.length">
+            <dt>Room memory</dt>
+            <dd>{{ receipt.episodeIds.length }} episode{{ receipt.episodeIds.length === 1 ? '' : 's' }} summarized</dd>
+          </template>
+          <template v-if="receipt.attachmentId">
+            <dt>File opened</dt>
+            <dd><span class="hash">{{ receipt.attachmentId }}</span></dd>
           </template>
           <dt>Memory version</dt>
           <dd>v{{ receipt.memoryVersion ?? 0 }}</dd>

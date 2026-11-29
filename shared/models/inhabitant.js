@@ -65,6 +65,7 @@ export class Inhabitant {
     'avatarUrl',
     'gravatarHash',
     'useGravatar',
+    'departedAt',
     'createdAt',
   ];
 
@@ -78,6 +79,7 @@ export class Inhabitant {
   avatarUrl = null;
   gravatarHash = null;
   useGravatar = true;
+  departedAt = null;
 
   constructor(def = {}, house = null) {
     this.house = house;
@@ -89,6 +91,7 @@ export class Inhabitant {
     this.avatarUrl = def.avatarUrl ?? null;
     this.gravatarHash = def.gravatarHash ?? null;
     this.useGravatar = def.useGravatar !== false;
+    this.departedAt = def.departedAt ?? null;
     if (house?.id && !this.houseId) {
       this.houseId = house.id;
     }
@@ -179,11 +182,11 @@ export class AiInhabitant extends Inhabitant {
     'mcpEndpointPath',
     'activeKeyPrefixes',
     'hasOAuthConnection',
-    'departedAt',
     'hostKind',
     'wakePreset',
     'participationMode',
     'participationLocked',
+    'stewardLocked',
   ];
 
   kind = 'ai';
@@ -201,11 +204,11 @@ export class AiInhabitant extends Inhabitant {
   hasWakeBearer = false;
   activeKeyPrefixes = [];
   hasOAuthConnection = false;
-  departedAt = null;
   hostKind = 'custom';
   wakePreset = 'custom';
   participationMode = 'contribute';
   participationLocked = false;
+  stewardLocked = false;
 
   constructor(def = {}, house = null) {
     super({ ...def, kind: 'ai' }, house);
@@ -224,11 +227,11 @@ export class AiInhabitant extends Inhabitant {
     this.wakeAuthHeader = def.wakeAuthHeader ?? null;
     this.hasWakeBearer = Boolean(def.hasWakeBearer);
     this.hasOAuthConnection = Boolean(def.hasOAuthConnection);
-    this.departedAt = def.departedAt ?? null;
     this.hostKind = def.hostKind || 'custom';
     this.wakePreset = def.wakePreset || 'custom';
     this.participationMode = def.participationMode === 'readonly' ? 'readonly' : 'contribute';
     this.participationLocked = Boolean(def.participationLocked);
+    this.stewardLocked = Boolean(def.stewardLocked);
     this.mcpEndpointPath =
       def.mcpEndpointPath ?? (this.id ? `/mcp/inh/${this.id}` : null);
     this.activeKeyPrefixes = Array.isArray(def.activeKeyPrefixes)
@@ -250,9 +253,9 @@ export class AiInhabitant extends Inhabitant {
     return new AiInhabitant(def, house);
   }
 
+  // An AI is known by its name. The arrival number stays on the record as bookkeeping only.
   get displayTitle() {
-    const pad = String(this.arrivalNumber ?? 1).padStart(3, '0');
-    return `${this.name} · ${pad}`;
+    return this.name;
   }
 
   get steward() {
@@ -270,15 +273,36 @@ export function activeAiCountForSteward(house, stewardId) {
 }
 
 export function canInviteAi(viewer, house) {
-  if (!viewer?.isHuman || !viewer.can(INHABITANT_GRANTS.AI_INVITE)) return false;
+  if (!viewer?.isHuman || viewer.departedAt || !viewer.can(INHABITANT_GRANTS.AI_INVITE)) return false;
   if (viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE)) return true;
   return activeAiCountForSteward(house, viewer.id) < 1;
 }
 
-export function canManageAi(viewer, ai) {
-  if (!viewer?.isHuman || !ai) return false;
+function stewardIdOf(ai) {
+  return ai?.stewardInhabitantId ?? ai?.steward_inhabitant_id ?? null;
+}
+
+/**
+ * Package deal: an AI belongs to the human who welcomed it. Only that human sets up its
+ * connection, keys, webhook and profile, and only that human sends it away on its own.
+ * An AI with no human steward (a house companion) is governed by anyone who can manage the house.
+ */
+export function canConfigureAi(viewer, ai) {
+  if (!viewer?.isHuman || viewer.departedAt || !ai) return false;
+  if (ai.kind && ai.kind !== 'ai') return false;
+  const owner = stewardIdOf(ai);
+  if (owner) return owner === viewer.id;
+  return viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE);
+}
+
+/**
+ * Floor safety. A house steward may ground any AI (read-only) and lift a lock they placed.
+ * The AI's own human may toggle its mode too, unless a house steward has locked it.
+ */
+export function canModerateAiParticipation(viewer, ai) {
+  if (!viewer?.isHuman || viewer.departedAt || !ai) return false;
   if (viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE)) return true;
-  return ai.stewardInhabitantId === viewer.id || ai.steward_inhabitant_id === viewer.id;
+  return canConfigureAi(viewer, ai) && !ai.stewardLocked && !ai.steward_locked;
 }
 
 export function grantsForParticipation(mode) {

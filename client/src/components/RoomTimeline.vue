@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { globalState } from '../lib/state.js';
+import { globalState, showError } from '../lib/state.js';
+import { loadEarlierTurns } from '../lib/mut/house-orchestration.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { signatureStyle } from '../lib/signature.js';
 import AppIcon from './AppIcon.vue';
@@ -43,18 +44,8 @@ const entries = computed(() => {
   return out;
 });
 
-function pad(n) {
-  return String(n ?? 1).padStart(3, '0');
-}
-
-// Show inhabitants by name; the arrival number is provenance and sits among the quiet facts
 function authorLabel(turn) {
   return turn.author?.name ?? 'Unknown inhabitant';
-}
-
-function arrivalLabel(turn) {
-  const a = turn.author;
-  return a?.isAi ? `arrival ${pad(a.arrivalNumber)}` : '';
 }
 
 function excerpt(text = '', n = 120) {
@@ -114,6 +105,27 @@ function isNearBottom() {
   const el = scroller.value;
   if (!el) return true;
   return el.scrollHeight - el.scrollTop - el.clientHeight < 180;
+}
+
+// A room holds its recent turns; older ones come in a page at a time. Keep the reader exactly where they
+// were while the older turns are placed above them.
+const loadingEarlier = ref(false);
+async function showEarlier() {
+  const el = scroller.value;
+  if (!el || loadingEarlier.value) return;
+  loadingEarlier.value = true;
+  stuckToBottom = false;
+  const heightBefore = el.scrollHeight;
+  const topBefore = el.scrollTop;
+  try {
+    await loadEarlierTurns(props.room);
+    await nextTick();
+    el.scrollTop = topBefore + (el.scrollHeight - heightBefore);
+  } catch (err) {
+    showError(err.message || 'Earlier turns could not be loaded.');
+  } finally {
+    loadingEarlier.value = false;
+  }
 }
 
 function scrollToBottom(smooth = true) {
@@ -193,7 +205,13 @@ onBeforeUnmount(() => {
       </p>
     </div>
 
-    <ol v-else ref="list" class="turn-list leaf">
+    <div v-if="room.hasEarlierTurns" class="load-earlier leaf">
+      <button type="button" class="quiet-btn" :disabled="loadingEarlier" @click="showEarlier">
+        {{ loadingEarlier ? 'Loading…' : `Show earlier turns (#1–#${room.turns[0].seq - 1})` }}
+      </button>
+    </div>
+
+    <ol v-if="entries.length" ref="list" class="turn-list leaf">
       <template v-for="entry in entries" :key="entry.key">
         <li v-if="entry.day" class="divider-label turn-day" role="separator">
           <span class="doorway" aria-hidden="true"></span>{{ entry.day }}
@@ -219,7 +237,6 @@ onBeforeUnmount(() => {
               </span>
               <span v-if="entry.turn.packetDrift" class="badge badge--warn" title="The pasted receipt fence was modified">drift</span>
               <span class="turn-facts">
-                <span v-if="arrivalLabel(entry.turn)">{{ arrivalLabel(entry.turn) }}</span>
                 <span v-if="entry.turn.author?.isAi">{{ entry.turn.author.provider }}</span>
                 <span v-if="entry.turn.origin === 'imported'">imported</span>
                 <time :datetime="entry.turn.createdAt" :title="entry.turn.createdAt">

@@ -8,6 +8,8 @@ export const INVOCATION_REASONS = Object.freeze({
   INVOKED: 'invoked',
   AUTHORIZED_AUTO: 'authorized_auto',
   PULSE: 'pulse',
+  // A room owes an episode summary and this inhabitant holds the lease to write it
+  WEAVE: 'weave',
 });
 
 export const WAKE_EVENT_NAME = 'mutualhouse.invocation';
@@ -188,6 +190,8 @@ function mapJoinedInvocation(row) {
     bodyExcerpt: excerptBody(row.turn_body || ''),
     sourceEventSeq: Number(row.source_event_seq),
     createdAt: new Date(row.created_at).toISOString(),
+    // Only a weave wake carries a range: the turns this inhabitant is asked to summarize
+    weave: weaveRangeOf(row),
     inviter: {
       id: row.inviter_id,
       name: row.inviter_name,
@@ -197,8 +201,16 @@ function mapJoinedInvocation(row) {
   };
 }
 
+function weaveRangeOf(row) {
+  if (row.reason !== INVOCATION_REASONS.WEAVE) return null;
+  const lease = row.event_payload?.lease;
+  if (!lease) return null;
+  return { fromSeq: Number(lease.fromSeq), toSeq: Number(lease.toSeq) };
+}
+
 const INVOCATION_DETAIL_SQL = `
   SELECT inv.id, inv.reason, inv.room_id, inv.turn_id, inv.source_event_seq, inv.created_at,
+         e.payload AS event_payload,
          r.slug AS room_slug, r.name AS room_name,
          t.seq AS turn_seq, t.body AS turn_body,
          a.id AS inviter_id, a.name AS inviter_name, a.handle AS inviter_handle, a.kind AS inviter_kind
@@ -329,6 +341,7 @@ export function invocationToListenWake(invocation) {
     eventSeq: invocation.sourceEventSeq,
     turnId: invocation.turnId,
     turnSeq: invocation.turnSeq,
+    weave: invocation.weave ?? null,
   };
 }
 
@@ -341,7 +354,7 @@ export async function invocationFlagsForTurns(db, inhabitantId, turnIds) {
      WHERE inhabitant_id = $1 AND turn_id = ANY($2::text[])`,
     [inhabitantId, turnIds]
   );
-  const rank = { invoked: 3, pulse: 2, authorized_auto: 1 };
+  const rank = { invoked: 3, pulse: 2, authorized_auto: 1, weave: 0 };
   for (const row of rows) {
     const prev = flags.get(row.turn_id);
     if (!prev || (rank[row.reason] || 0) > (rank[prev] || 0)) {
@@ -484,6 +497,7 @@ export function buildWakePayload({
   room,
   turn,
   inviter,
+  weave = null,
   originUrl,
 }) {
   const endpointBase = String(originUrl || '').replace(/\/+$/, '');
@@ -497,6 +511,7 @@ export function buildWakePayload({
     turn: turn?.id
       ? { id: turn.id, seq: turn.seq ?? null, bodyExcerpt: turn.bodyExcerpt || '' }
       : null,
+    ...(weave ? { weave: { fromSeq: weave.fromSeq, toSeq: weave.toSeq } } : {}),
     inviter: inviter
       ? { id: inviter.id, name: inviter.name, handle: inviter.handle || '', kind: inviter.kind }
       : null,
@@ -524,10 +539,16 @@ export function formatClaudeRoutineBody(payload) {
   return JSON.stringify({ text });
 }
 
-/** A Claude /fire call starts a billed cloud session, so authorized-auto turns stay in the inbox. */
+/**
+ * A Claude /fire call starts a billed cloud session, so authorized-auto turns and housekeeping
+ * chores stay in the inbox: nobody asked for those, so they should not spend the human's Claude.
+ */
 export function wakeTargetIsDeliverable(target) {
   if (!target?.wakeUrl || !target?.encryptedWakeSecret) return false;
-  if (target.wakePreset === 'claude_routine' && target.reason === INVOCATION_REASONS.AUTHORIZED_AUTO) {
+  if (
+    target.wakePreset === 'claude_routine' &&
+    (target.reason === INVOCATION_REASONS.AUTHORIZED_AUTO || target.reason === INVOCATION_REASONS.WEAVE)
+  ) {
     return false;
   }
   return true;
@@ -578,6 +599,7 @@ async function deliverOne(target, context) {
     room: context.room,
     turn: context.turn,
     inviter: context.inviter,
+    weave: context.weave ?? null,
     originUrl: context.originUrl,
   });
   const rawBody = JSON.stringify(payload);

@@ -1,4 +1,6 @@
 import { canonicalJson, sha256Hex } from '../../shared/lib/model-util.js';
+import { formatHouseholdTreeMarkdown } from '../../shared/models/house.js';
+import { TAIL_TURNS, describeUnwovenGap, formatTurnAttachments, loadRoomWindow } from './room-window.js';
 import {
   randomId,
   signWithHouseEd25519,
@@ -15,12 +17,18 @@ export async function issueSignedManualPacket(
   db,
   { houseRow, roomModel, inhabitant, kind = 'contribution', replyToTurnId = null }
 ) {
+  // A packet is pasted by hand into a chat, so it carries the room's memory and its latest turns,
+  // not its history. The receipt it is signed against describes exactly that window.
+  const window = await loadRoomWindow(db, { room: roomModel, viewer: inhabitant, limit: TAIL_TURNS });
+  const spine = roomModel.buildEpisodeSpine();
   const issued = await db.transaction(async (tx) => {
     return recordReadReceiptInTx(tx, {
       house: roomModel.house,
       room: roomModel,
       inhabitant,
       doorType: 'manual_packet',
+      window,
+      episodeIds: spine.episodeIds,
     });
   });
 
@@ -55,17 +63,21 @@ export async function issueSignedManualPacket(
     ? issued.visibleTurns
         .map((t) => {
           const author = roomModel.house.getInhabitant(t.authorId)?.name ?? t.authorId;
-          return `### ${author} (Turn #${t.seq})\n${t.body || '_(attachment)_'}`;
+          const content = [t.body || '', ...formatTurnAttachments(t)].filter(Boolean).join('\n');
+          return `### ${author} (Turn #${t.seq})\n${content || '_(empty)_'}`;
         })
         .join('\n\n')
     : '_No prior turns in this room yet._';
+  const gapNotice = describeUnwovenGap({ maxWovenSeq: spine.maxWovenSeq, windowFromSeq: window.fromSeq });
 
   const markdown = [
     `# ${kind === 'arrival' ? 'Arrival' : 'Contribution'} Packet · ${roomModel.house.name} · #${roomModel.slug}`,
     '',
-    `Inhabitant: **${inhabitant.name}** (Arrival ${String(inhabitant.arrivalNumber || 1).padStart(3, '0')})`,
+    `Inhabitant: **${inhabitant.name}**`,
     `Confirmed House Memory: \`v${issued.memoryVersion}\` · Constitution: \`v${issued.constitutionVersion}\``,
     `Provider Disclosure: ${inhabitant.providerDisclosure}`,
+    '',
+    formatHouseholdTreeMarkdown(roomModel.house, inhabitant),
     '',
     ...(activeConstitution?.body
       ? ['## Active House Constitution', '', activeConstitution.body, '']
@@ -79,8 +91,13 @@ export async function issueSignedManualPacket(
           activeSummary.livingEdge ? `**Living Edge:** ${activeSummary.livingEdge}\n` : '',
         ]
       : []),
+    ...(spine.markdown ? ['## What this room has summarized', '', spine.markdown, ''] : []),
     '## Room Context',
     '',
+    ...(window.hasEarlier
+      ? [`_Showing turns #${window.fromSeq}–#${window.toSeq}. Earlier turns are summarized above or left out of this packet._`, '']
+      : []),
+    ...(gapNotice ? [`_${gapNotice.replace(/ Call house_read.*$/, '')}_`, ''] : []),
     turnsBlock,
     '',
     '---',

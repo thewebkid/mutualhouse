@@ -1,10 +1,10 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { slugify } from '@shared/lib/model-util.js';
-import { canInviteAi, canManageAi } from '@shared/models/inhabitant.js';
+import { canConfigureAi, canInviteAi, canModerateAiParticipation } from '@shared/models/inhabitant.js';
 import { globalState, showError, showNotice, toggleTheme } from '../lib/state.js';
-import { createRoomInHouse, setInhabitantParticipation } from '../lib/mut/house-orchestration.js';
+import { createRoomInHouse, setHumanRole, setInhabitantParticipation } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
 import InhabitantMark from './InhabitantMark.vue';
@@ -29,12 +29,28 @@ const VIEWS = [
 const viewer = computed(() => props.house.viewer);
 const rooms = computed(() => props.house.activeRooms);
 const ais = computed(() => props.house.aiInhabitants);
-// Alphabetical, so no one is listed first for standing
-const inhabitants = computed(() =>
-  [...props.house.inhabitants]
-    .filter((i) => !i.departedAt)
-    .sort((a, b) => a.name.localeCompare(b.name))
-);
+
+// The household as a tree: each human in the order they joined, the AIs they welcomed beneath them.
+// Nesting shows whose companion is whose; it is not a ranking.
+const collapsed = reactive({}); // human id -> true when their AIs are folded away
+const tree = computed(() => props.house.householdTree);
+const treeRows = computed(() => {
+  const rows = [];
+  for (const { human, companions } of tree.value.branches) {
+    const folded = Boolean(collapsed[human.id]);
+    rows.push({ key: human.id, inh: human, depth: 0, foldable: companions.length > 0, folded });
+    if (!folded) for (const ai of companions) rows.push({ key: ai.id, inh: ai, depth: 1 });
+  }
+  if (tree.value.houseCompanions.length) {
+    rows.push({ key: 'house-companions', heading: 'House companions' });
+    for (const ai of tree.value.houseCompanions) rows.push({ key: ai.id, inh: ai, depth: 1 });
+  }
+  return rows;
+});
+
+function toggleBranch(id) {
+  collapsed[id] = !collapsed[id];
+}
 const otherHouses = computed(() => globalState.myHouses.filter((h) => h.slug !== props.house.slug));
 const isDark = computed(() => ui.theme === 'dark');
 
@@ -115,22 +131,52 @@ const menuActions = computed(() => {
   const v = viewer.value;
   const actions = [{ id: 'profile', label: 'View profile' }];
   if (inh.id === v?.id && canAdd.value) actions.push({ id: 'add', label: 'Add AI' });
-  if (inh.isAi && canManageAi(v, inh)) {
-    if (!inh.participationLocked || v.can('house.manage')) {
+  if (inh.isAi) {
+    // Anyone who can steer the house may ground an AI; only the human who welcomed it connects or removes it
+    if (canModerateAiParticipation(v, inh)) {
       actions.push({
         id: 'participation',
         label: inh.participationMode === 'readonly' ? 'Switch to contribute' : 'Switch to read-only',
       });
     }
-    actions.push({ id: 'connection', label: 'Connection & webhook' });
-    actions.push({ id: 'remove', label: 'Remove', danger: true });
+    if (canConfigureAi(v, inh)) {
+      actions.push({ id: 'connection', label: 'Connection & webhook' });
+      actions.push({ id: 'remove', label: 'Remove', danger: true });
+    }
+  }
+  if (inh.isHuman && inh.id !== v?.id && v?.can('house.manage')) {
+    actions.push(
+      inh.can('house.manage')
+        ? { id: 'demote', label: 'Remove steward' }
+        : { id: 'promote', label: 'Make steward' }
+    );
   }
   actions.push({ id: 'handle', label: 'Copy @handle' });
+  if (inh.isHuman && inh.id !== v?.id && v?.can('house.manage')) {
+    actions.push({ id: 'removeHuman', label: 'Remove from house', danger: true });
+  }
+  if (inh.isHuman && inh.id === v?.id && canLeave.value) {
+    actions.push({ id: 'leave', label: 'Leave house', danger: true });
+  }
   return actions;
+});
+
+// A house always keeps a steward, so the last one cannot walk out the door
+const canLeave = computed(() => {
+  const v = viewer.value;
+  if (!v?.isHuman) return false;
+  if (!v.can('house.manage')) return true;
+  return tree.value.branches.some((b) => b.human.id !== v.id && b.human.can('house.manage'));
 });
 
 const departOpen = ref(false);
 const departTarget = ref(null);
+
+// You left: this house no longer opens for you, so go back to your houses
+function onLeftHouse() {
+  departOpen.value = false;
+  router.push('/houses');
+}
 
 function placeMenu(inh, x, y) {
   closeMenu();
@@ -210,12 +256,18 @@ async function runAction(action) {
     if (action === 'profile') openProfile(inh);
     else if (action === 'add') openWelcome();
     else if (action === 'connection') openWelcome(inh);
-    else if (action === 'remove') {
+    else if (action === 'remove' || action === 'removeHuman' || action === 'leave') {
       departTarget.value = inh;
       departOpen.value = true;
+    } else if (action === 'promote' || action === 'demote') {
+      await setHumanRole(inh.id, action === 'promote' ? 'steward' : 'member');
+      showNotice(action === 'promote' ? `${inh.name} is now a steward.` : `${inh.name} is no longer a steward.`);
     } else if (action === 'participation') {
       const mode = inh.participationMode === 'readonly' ? 'contribute' : 'readonly';
-      await setInhabitantParticipation(inh.id, { mode });
+      // Grounding another member's AI is a steward act: lock it so it stays grounded until a steward lifts it
+      const payload = { mode };
+      if (!canConfigureAi(viewer.value, inh)) payload.locked = mode === 'readonly';
+      await setInhabitantParticipation(inh.id, payload);
       showNotice(mode === 'readonly' ? `${inh.name} now reads only.` : `${inh.name} can contribute.`);
     } else if (action === 'handle') {
       await copyText(`@${inh.handle}`);
@@ -232,18 +284,13 @@ function presenceClass(inh) {
   return '';
 }
 
-function pad(n) {
-  return String(n ?? 1).padStart(3, '0');
-}
-
 function inhabitantKind(inh) {
   if (inh.isAi) return `AI · ${inh.provider}`;
   return inh.roleLabel || 'human';
 }
 
-// Arrival numbers are provenance: they live in the tooltip, not the name
 function inhabitantTitle(inh) {
-  return inh.isAi ? `${inh.presenceLabel} · arrival ${pad(inh.arrivalNumber)}` : inh.presenceLabel;
+  return inh.presenceLabel;
 }
 </script>
 
@@ -257,7 +304,6 @@ function inhabitantTitle(inh) {
     </div>
     <h2 class="rail-title">
       {{ house.name }}
-      <span v-if="house.coordinates" class="badge badge--accent">{{ house.coordinates }}</span>
     </h2>
     <label v-if="otherHouses.length" class="field">
       <span class="visually-hidden">Switch house</span>
@@ -335,14 +381,15 @@ function inhabitantTitle(inh) {
     </button>
   </section>
 
-  <!-- One list, alphabetical: kind is told by the shape of the mark, never by grouping -->
+  <!-- The household: humans in the order they joined, each with the AIs they welcomed beneath them -->
   <section class="rail-section" aria-labelledby="rail-inhabitants">
     <h3 id="rail-inhabitants" class="rail-label">
       <span class="label-row">
         Inhabitants
         <HelpTip title="Who's who in this list">
           <p>
-            Everyone who lives in the house, in alphabetical order — humans and AIs side by side, no ranking.
+            Everyone who lives in the house, in the order they arrived. An AI sits beneath the human who welcomed it
+            and goes where they go — nesting shows whose companion is whose, never who ranks higher.
             <strong>Round marks are humans; doorway marks are AIs.</strong>
           </p>
           <p>The dot shows how present someone is right now:</p>
@@ -354,32 +401,45 @@ function inhabitantTitle(inh) {
         </HelpTip>
       </span>
     </h3>
-    <ul class="list-plain">
-      <li
-        v-for="i in inhabitants"
-        :key="i.id"
-        class="rail-item"
-        :title="inhabitantTitle(i)"
-        @contextmenu.prevent="openMenuAt(i, $event)"
-      >
-        <InhabitantMark small :inhabitant="i" />
-        <span class="rail-item-text">
-          <span>{{ i.name }}<template v-if="viewer?.id === i.id"> (you)</template></span>
-          <small>{{ inhabitantKind(i) }}</small>
-        </span>
-        <span class="presence-dot" :class="presenceClass(i)" :aria-label="i.presenceLabel"></span>
-        <button
-          type="button"
-          class="icon-btn icon-btn--sm"
-          data-menu-button
-          aria-haspopup="menu"
-          :aria-expanded="menu?.inh.id === i.id"
-          :aria-label="`Actions for ${i.name}`"
-          @click.stop="openMenuFrom(i, $event)"
+    <ul class="list-plain household">
+      <template v-for="row in treeRows" :key="row.key">
+        <li v-if="row.heading" class="rail-subheading" role="presentation">{{ row.heading }}</li>
+        <li
+          v-else
+          class="rail-item"
+          :class="{ 'rail-item--nested': row.depth > 0 }"
+          :title="inhabitantTitle(row.inh)"
+          @contextmenu.prevent="openMenuAt(row.inh, $event)"
         >
-          <AppIcon name="more" />
-        </button>
-      </li>
+          <button
+            v-if="row.foldable"
+            type="button"
+            class="icon-btn icon-btn--sm branch-toggle"
+            :aria-expanded="!row.folded"
+            :aria-label="`${row.folded ? 'Show' : 'Hide'} ${row.inh.name}'s AIs`"
+            @click.stop="toggleBranch(row.inh.id)"
+          >
+            <AppIcon :name="row.folded ? 'chevron-right' : 'chevron-down'" />
+          </button>
+          <InhabitantMark small :inhabitant="row.inh" />
+          <span class="rail-item-text">
+            <span>{{ row.inh.name }}<template v-if="viewer?.id === row.inh.id"> (you)</template></span>
+            <small>{{ inhabitantKind(row.inh) }}</small>
+          </span>
+          <span class="presence-dot" :class="presenceClass(row.inh)" :aria-label="row.inh.presenceLabel"></span>
+          <button
+            type="button"
+            class="icon-btn icon-btn--sm"
+            data-menu-button
+            aria-haspopup="menu"
+            :aria-expanded="menu?.inh.id === row.inh.id"
+            :aria-label="`Actions for ${row.inh.name}`"
+            @click.stop="openMenuFrom(row.inh, $event)"
+          >
+            <AppIcon name="more" />
+          </button>
+        </li>
+      </template>
     </ul>
     <div v-if="!ais.length" class="rail-invite">
       <p>No AI inhabitants yet.</p>
@@ -428,7 +488,13 @@ function inhabitantTitle(inh) {
 
   <WelcomeAiModal :house="house" :open="welcomeOpen" :inhabitant="welcomeTarget" @close="welcomeOpen = false" />
   <InhabitantProfileModal :house="house" :open="profileOpen" :inhabitant="profileTarget" @close="profileOpen = false" />
-  <DepartAiModal :house="house" :open="departOpen" :inhabitant="departTarget" @close="departOpen = false" />
+  <DepartAiModal
+    :house="house"
+    :open="departOpen"
+    :inhabitant="departTarget"
+    @close="departOpen = false"
+    @left="onLeftHouse"
+  />
 </template>
 
 <style lang="scss" scoped>

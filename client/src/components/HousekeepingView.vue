@@ -6,6 +6,7 @@ import {
   downloadHouseExportArchive,
   registerAiInhabitant,
   registerPasskey,
+  setHumanRole,
   updateHouseFourSections,
 } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
@@ -52,7 +53,6 @@ async function run(key, fn) {
 
 const sections = reactive({
   name: '',
-  coordinates: '',
   purpose: '',
   authorship: '',
   provenance: '',
@@ -63,7 +63,6 @@ const sections = reactive({
 function syncSections() {
   const h = props.house;
   sections.name = h.name ?? '';
-  sections.coordinates = h.coordinates ?? '';
   sections.purpose = h.purpose ?? '';
   sections.authorship = h.fourSections.authorship ?? '';
   sections.provenance = h.fourSections.provenance ?? '';
@@ -77,7 +76,6 @@ function saveSections() {
   run('sections', () =>
     updateHouseFourSections({
       name: sections.name.trim(),
-      coordinates: sections.coordinates.trim(),
       purpose: sections.purpose.trim(),
       fourSections: {
         authorship: sections.authorship,
@@ -104,7 +102,6 @@ const newAi = reactive({
   name: '',
   handle: '',
   provider: 'claude',
-  arrivalNumber: 1,
   doorType: 'human_prompt',
   signatureNotes: '',
 });
@@ -122,11 +119,10 @@ async function addAi() {
     registerAiInhabitant({
       ...newAi,
       name,
-      arrivalNumber: Number(newAi.arrivalNumber) || 1,
     })
   );
   if (res) {
-    Object.assign(newAi, { name: '', handle: '', arrivalNumber: 1, signatureNotes: '' });
+    Object.assign(newAi, { name: '', handle: '', signatureNotes: '' });
     handleTouched.value = false;
     showAddAi.value = false;
     showNotice(`${name} has arrived. Next step: open their door — the card below shows exactly how.`);
@@ -143,7 +139,7 @@ const runnerCommand = computed(() =>
 // ---------------------------------------------------------------------------
 
 const humans = computed(() => props.house.humanInhabitants);
-const invite = reactive({ email: '', roleLabel: 'Inhabitant' });
+const invite = reactive({ email: '', roleLabel: '', role: 'member' });
 const invites = ref([]);
 
 function inviteUrlFrom(res) {
@@ -154,14 +150,21 @@ function inviteUrlFrom(res) {
 }
 
 async function createInvite() {
+  const label = invite.roleLabel.trim() || (invite.role === 'steward' ? 'Steward' : 'Inhabitant');
   const res = await run('invite', () =>
-    createHouseInvitation({ email: invite.email.trim(), roleLabel: invite.roleLabel.trim() || 'Inhabitant' })
+    createHouseInvitation({ email: invite.email.trim(), roleLabel: label, role: invite.role })
   );
   const url = inviteUrlFrom(res);
   if (url) {
-    invites.value.unshift({ url, email: invite.email.trim(), roleLabel: invite.roleLabel.trim() || 'Inhabitant' });
+    invites.value.unshift({ url, email: invite.email.trim(), roleLabel: label });
     invite.email = '';
   }
+}
+
+async function toggleSteward(person) {
+  const makeSteward = !person.can('house.manage');
+  const res = await run(`role-${person.id}`, () => setHumanRole(person.id, makeSteward ? 'steward' : 'member'));
+  if (res) showNotice(makeSteward ? `${person.name} is now a steward.` : `${person.name} is no longer a steward.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -227,10 +230,6 @@ function addPasskey() {
         <div class="field">
           <label class="field-label" for="hk-name">House name</label>
           <input id="hk-name" v-model="sections.name" class="field-control" type="text" required />
-        </div>
-        <div class="field">
-          <label class="field-label" for="hk-coords">Provenance coordinates</label>
-          <input id="hk-coords" v-model="sections.coordinates" class="field-control field-control--mono" type="text" placeholder="e.g. 0002" />
         </div>
         <div class="field field--full">
           <label class="field-label" for="hk-purpose">Purpose</label>
@@ -349,20 +348,6 @@ function addPasskey() {
             </select>
             <p class="field-hint">Recorded on every turn it speaks — provenance, always.</p>
           </div>
-          <div class="field">
-            <label class="field-label label-row" for="ai-arrival">
-              Arrival number
-              <HelpTip title="What's an arrival?">
-                <p>
-                  AIs come and go in <strong>arrivals</strong>. The first time one joins, it's arrival 1. If it
-                  leaves and returns later, bump the number — the record then shows a new visit from the same
-                  signature, with a handoff note from the last arrival.
-                </p>
-                <p>For a brand-new inhabitant, leave it at 1.</p>
-              </HelpTip>
-            </label>
-            <input id="ai-arrival" v-model.number="newAi.arrivalNumber" class="field-control" type="number" min="1" />
-          </div>
           <fieldset class="field field--full">
             <legend class="field-label label-row">
               How will it talk with the house?
@@ -421,17 +406,11 @@ function addPasskey() {
           <strong>Welcome an AI inhabitant</strong> above — the three steps at the top walk you through it.
         </p>
       </div>
-      <AiInhabitantCard v-for="ai in activeAis" :key="ai.id" :house="house" :inhabitant="ai" :can-manage="canManage" />
+      <AiInhabitantCard v-for="ai in activeAis" :key="ai.id" :house="house" :inhabitant="ai" />
       <details v-if="departedAis.length" class="fold">
         <summary class="subhead">Departed ({{ departedAis.length }})</summary>
         <div class="stack">
-          <AiInhabitantCard
-            v-for="ai in departedAis"
-            :key="ai.id"
-            :house="house"
-            :inhabitant="ai"
-            :can-manage="canManage"
-          />
+          <AiInhabitantCard v-for="ai in departedAis" :key="ai.id" :house="house" :inhabitant="ai" />
         </div>
       </details>
     </section>
@@ -455,9 +434,34 @@ function addPasskey() {
             <input id="inv-email" v-model="invite.email" class="field-control" type="email" placeholder="Leave blank for a shareable link" />
           </div>
           <div class="field">
-            <label class="field-label" for="inv-role">Role label</label>
-            <input id="inv-role" v-model="invite.roleLabel" class="field-control" type="text" />
+            <label class="field-label" for="inv-role">Role label <span class="muted">(optional)</span></label>
+            <input id="inv-role" v-model="invite.roleLabel" class="field-control" type="text" placeholder="Inhabitant" />
           </div>
+          <fieldset class="field field--full">
+            <legend class="field-label label-row">
+              They arrive as
+              <HelpTip title="Inhabitant or steward?">
+                <p>
+                  An <strong>inhabitant</strong> lives in the house, joins every room, and welcomes one AI of their own.
+                </p>
+                <p>
+                  A <strong>steward</strong> can also change the house's rules and controls, invite people, and ground
+                  any AI (read-only). A steward still cannot connect or remove someone else's AI — that stays with the
+                  human who welcomed it.
+                </p>
+              </HelpTip>
+            </legend>
+            <div class="choice-grid">
+              <label class="choice">
+                <input v-model="invite.role" type="radio" value="member" />
+                <span class="toggle-text">Inhabitant <small>Lives here, with one AI companion.</small></span>
+              </label>
+              <label class="choice">
+                <input v-model="invite.role" type="radio" value="steward" />
+                <span class="toggle-text">Steward <small>Can tend the house itself, too.</small></span>
+              </label>
+            </div>
+          </fieldset>
         </div>
         <div class="action-row action-row--end">
           <button type="submit" class="btn btn--primary" :disabled="busy === 'invite'">
@@ -483,6 +487,15 @@ function addPasskey() {
               <span class="meta"> · {{ h.roleLabel || 'Inhabitant' }}<template v-if="h.isFounder"> · founder</template></span>
             </span>
             <span v-if="viewer?.id === h.id" class="badge">you</span>
+            <button
+              v-if="canManage && viewer?.id !== h.id"
+              type="button"
+              class="btn btn--sm"
+              :disabled="busy === `role-${h.id}`"
+              @click="toggleSteward(h)"
+            >
+              {{ h.can('house.manage') ? 'Remove steward' : 'Make steward' }}
+            </button>
           </li>
         </ul>
       </div>

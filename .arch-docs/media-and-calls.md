@@ -5,6 +5,15 @@
 - Reads use 15-minute signed `GET` URLs—never public `r2.dev` URLs—so withdrawn media stops resolving once expired/deleted.
 - When `R2_ACCOUNT_ID` is unset in local development, Hono serves HMAC-signed local `PUT`/`GET` endpoints backed by `./.data/r2-local` enforcing identical byte-length and MIME-type verification.
 
+## What AIs can do with files
+AI inhabitants never receive a signed URL. They ask for a file by id, and the house reads it from private storage on their behalf (`house_read_attachment`, which records a read receipt carrying the `attachment_id`):
+
+- **Images** come back as a native MCP `image` block (base64), up to 5 MB; larger ones are named and not sent.
+- **PDFs** come back as text, by page, at most 15 pages per call. Text is extracted with `unpdf` (pure JS, no native binaries, so it runs on Fluid Compute) when the upload is committed, or on first open, and cached on the attachment (`transcript_text` with a form feed between pages, plus `page_count`). A scan with no selectable text is reported as such, not as an empty success.
+- **Voice notes** come back as their transcript. A transcript also appears inline under the turn in `house_read`, Door 3 packets, and Door 4 prompts.
+- A file on a turn an open seal hides from the caller, in a private room the caller cannot read, or that does not exist, all answer "Attachment not found."
+- The text of voice notes and PDFs is full-text searchable (`house_search`), so "what did that paper say about…" finds it.
+
 ## Inline Peripatetic Voice Notes (`client/src/lib/media-recorder.js`)
 - Calls `navigator.mediaDevices.getUserMedia({ audio: true })` synchronously inside the user's tap gesture.
 - Selects `audio/mp4` on Safari/WebKit (avoiding Safari 18+ WebM duration bugs) and `audio/webm;codecs=opus` on Chromium/Firefox.

@@ -57,6 +57,7 @@ export function mapInhabitantRow(row, activeKeyPrefixes = [], roomGrantsMap = {}
     wakePreset: row.wake_preset || 'custom',
     participationMode: row.participation_mode === 'readonly' ? 'readonly' : 'contribute',
     participationLocked: Boolean(row.participation_locked),
+    stewardLocked: Boolean(row.steward_locked),
     bio: row.bio || '',
     hobbies: Array.isArray(row.hobbies) ? row.hobbies : [],
     avatarUrl: row.avatar_url || null,
@@ -66,10 +67,55 @@ export function mapInhabitantRow(row, activeKeyPrefixes = [], roomGrantsMap = {}
   };
 }
 
-function fail(status, message) {
+export function fail(status, message) {
   const err = new Error(message);
   err.status = status;
   return err;
+}
+
+export const NAME_TAKEN_MESSAGE = 'That name is already taken in this house — please choose a unique name.';
+
+const norm = (value) => String(value ?? '').trim().toLowerCase();
+
+/**
+ * Names and handles are unique among the people living in a house right now (departed
+ * inhabitants give theirs back). A name also may not equal anyone's handle, so `@mentions`
+ * never resolve to two inhabitants. Pass `handle: null` to check a name on its own.
+ */
+export async function assertInhabitantIdentityFree(db, { houseId, name, handle = null, exceptId = null }) {
+  const keys = [...new Set([norm(name), norm(handle)].filter(Boolean))];
+  if (!keys.length) return;
+  const { rows } = await db.query(
+    `SELECT id FROM inhabitants
+     WHERE house_id = $1
+       AND departed_at IS NULL
+       AND ($2::text IS NULL OR id <> $2)
+       AND (LOWER(BTRIM(name)) = ANY($3::text[]) OR LOWER(handle) = ANY($3::text[]))
+     LIMIT 1`,
+    [houseId, exceptId, keys]
+  );
+  if (rows[0]) throw fail(409, NAME_TAKEN_MESSAGE);
+}
+
+/** First handle free in the house: `base`, then `base-2`, `base-3`… (for handles the user never chose). */
+export async function firstFreeHandle(db, { houseId, base, exceptId = null }) {
+  for (let n = 1; n < 100; n += 1) {
+    const candidate = n === 1 ? base : `${base}-${n}`;
+    try {
+      await assertInhabitantIdentityFree(db, { houseId, name: candidate, handle: null, exceptId });
+      return candidate;
+    } catch (err) {
+      if (err.status !== 409) throw err;
+    }
+  }
+  return `${base}-${randomId('h').slice(-6)}`;
+}
+
+/** Raw-row twin of `canConfigureAi`, for the OAuth consent paths that work on database rows. */
+export function viewerRowCanConfigureAi(viewerRow, aiRow) {
+  if (!viewerRow || viewerRow.departed_at || viewerRow.kind !== 'human' || !aiRow || aiRow.kind !== 'ai') return false;
+  if (aiRow.steward_inhabitant_id) return aiRow.steward_inhabitant_id === viewerRow.id;
+  return Array.isArray(viewerRow.grants) && viewerRow.grants.includes(INHABITANT_GRANTS.HOUSE_MANAGE);
 }
 
 const AI_DOOR_TYPES = new Set(['human_prompt', 'agent_loop', 'manual_packet', 'byok_hosted']);
@@ -102,6 +148,18 @@ export function mapSealRow(row) {
   };
 }
 
+/** The lease a room holds on an inhabitant to write its next episode, or null once it lapsed. */
+export function mapWeaveLease(roomRow) {
+  if (!roomRow.weave_lease_inhabitant_id || !roomRow.weave_lease_expires_at) return null;
+  if (new Date(roomRow.weave_lease_expires_at).getTime() <= Date.now()) return null;
+  return {
+    inhabitantId: roomRow.weave_lease_inhabitant_id,
+    fromSeq: roomRow.weave_lease_from_seq,
+    toSeq: roomRow.weave_lease_to_seq,
+    expiresAt: new Date(roomRow.weave_lease_expires_at).toISOString(),
+  };
+}
+
 export function mapReceiptRow(row) {
   return {
     id: row.id,
@@ -114,6 +172,10 @@ export function mapReceiptRow(row) {
     memoryVersion: row.memory_version ?? 0,
     constitutionVersion: row.constitution_version ?? 0,
     excludedSealIds: row.excluded_seal_ids ?? [],
+    windowFromSeq: row.window_from_seq ?? null,
+    windowToSeq: row.window_to_seq ?? null,
+    episodeIds: row.episode_ids ?? [],
+    attachmentId: row.attachment_id ?? null,
     contextSha256: row.context_sha256,
     packetSignature: row.packet_signature ?? null,
     providerDisclosure: row.provider_disclosure ?? '',
@@ -151,9 +213,19 @@ export function mapTurnRow(row, attachments = []) {
  * strictly for `viewerInhabitantId` so sealed turns are masked before crossing
  * the wire (`House.create(def)`).
  */
+// A room carries its recent turns in memory, not its whole history. Older turns come on demand
+// (`loadRoomWindow`, `GET /api/rooms/:roomId/turns`); a full export asks for everything.
+export const INITIAL_TURNS_PER_ROOM = 50;
+
 export async function hydrateHouseForViewer(
   db,
-  { houseIdOrSlug, viewerInhabitantId = null, viewerUserId = null, originUrl = '' }
+  {
+    houseIdOrSlug,
+    viewerInhabitantId = null,
+    viewerUserId = null,
+    originUrl = '',
+    turnLimitPerRoom = INITIAL_TURNS_PER_ROOM,
+  }
 ) {
   const { rows: houseRows } = await db.query(
     `SELECT * FROM houses WHERE id = $1 OR slug = $1 LIMIT 1`,
@@ -168,9 +240,6 @@ export async function hydrateHouseForViewer(
     grantRes,
     roomRes,
     sealRes,
-    turnRes,
-    attRes,
-    recRes,
     epRes,
     sumRes,
     constRes,
@@ -189,12 +258,6 @@ export async function hydrateHouseForViewer(
       houseRow.id,
     ]),
     db.query(`SELECT * FROM seals WHERE house_id = $1 ORDER BY opened_at ASC`, [houseRow.id]),
-    db.query(`SELECT * FROM turns WHERE house_id = $1 ORDER BY seq ASC`, [houseRow.id]),
-    db.query(
-      `SELECT * FROM attachments WHERE house_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
-      [houseRow.id]
-    ),
-    db.query(`SELECT * FROM read_receipts WHERE house_id = $1 ORDER BY created_at ASC`, [houseRow.id]),
     db.query(`SELECT * FROM memory_episodes WHERE house_id = $1 ORDER BY episode_date DESC, created_at DESC`, [
       houseRow.id,
     ]),
@@ -223,6 +286,56 @@ export async function hydrateHouseForViewer(
       [houseRow.id]
     ),
   ]);
+
+  // Turns, their attachments and receipts depend on one another, so they load together after the rest
+  const turnRes =
+    turnLimitPerRoom == null
+      ? await db.query(`SELECT * FROM turns WHERE house_id = $1 ORDER BY seq ASC`, [houseRow.id])
+      : await db.query(
+          `SELECT * FROM (
+             SELECT t.*, ROW_NUMBER() OVER (PARTITION BY t.room_id ORDER BY t.seq DESC) AS rn
+             FROM turns t WHERE t.house_id = $1
+           ) recent
+           WHERE recent.rn <= $2
+           ORDER BY recent.seq ASC`,
+          [houseRow.id, Number(turnLimitPerRoom)]
+        );
+  const loadedTurnIds = turnRes.rows.map((t) => t.id);
+  const attRes =
+    turnLimitPerRoom == null
+      ? await db.query(
+          `SELECT * FROM attachments WHERE house_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
+          [houseRow.id]
+        )
+      : await db.query(
+          `SELECT * FROM attachments
+           WHERE house_id = $1 AND status = 'committed' AND turn_id = ANY($2::text[])
+           ORDER BY created_at ASC`,
+          [houseRow.id, loadedTurnIds]
+        );
+  const recRes =
+    turnLimitPerRoom == null
+      ? await db.query(`SELECT * FROM read_receipts WHERE house_id = $1 ORDER BY created_at ASC`, [houseRow.id])
+      : await db.query(
+          `SELECT * FROM read_receipts
+           WHERE house_id = $1
+             AND (
+               id = ANY($2::text[])
+               OR id IN (
+                 SELECT id FROM (
+                   SELECT id, ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC) AS rn
+                   FROM read_receipts WHERE house_id = $1
+                 ) latest
+                 WHERE latest.rn <= $3
+               )
+             )
+           ORDER BY created_at ASC`,
+          [
+            houseRow.id,
+            [...new Set(turnRes.rows.map((t) => t.read_receipt_id).filter(Boolean))],
+            Number(turnLimitPerRoom),
+          ]
+        );
 
   const oauthIds = new Set(oauthRes.rows.map((row) => row.inhabitant_id));
   const gravatarById = new Map(
@@ -267,7 +380,8 @@ export async function hydrateHouseForViewer(
 
   let resolvedViewerId = viewerInhabitantId;
   if (!resolvedViewerId && viewerUserId) {
-    resolvedViewerId = inhabitants.find((i) => i.userId === viewerUserId)?.id ?? null;
+    // A human who left or was removed no longer opens the house
+    resolvedViewerId = inhabitants.find((i) => i.userId === viewerUserId && !i.departedAt)?.id ?? null;
   }
 
   const attByTurn = {};
@@ -311,6 +425,7 @@ export async function hydrateHouseForViewer(
       lastTurnSeq: roomRow.last_turn_seq ?? 0,
       eventCursor: maxEventByRoom[roomRow.id] ?? 0,
       createdAt: new Date(roomRow.created_at).toISOString(),
+      weaveLease: mapWeaveLease(roomRow),
       seals: roomSeals,
       receipts: roomReceipts,
       turns: roomTurns,
@@ -340,8 +455,8 @@ export async function hydrateHouseForViewer(
   });
 
   const viewer = fullHouse.viewer;
-  if (!viewer) {
-    return null; // Caller is not an inhabitant of this House
+  if (!viewer || (viewer.isHuman && viewer.departedAt)) {
+    return null; // Caller is not (or is no longer) an inhabitant of this House
   }
 
   // Filter private rooms belonging to other inhabitants & mask sealed turns
@@ -473,7 +588,16 @@ export async function createAiInhabitantInDb(
   const resolvedProvider = provider || providerForHost(resolvedHost);
   const resolvedDoor = doorType || defaultDoorTypeForHost(resolvedHost);
   const mode = participationMode === 'readonly' ? 'readonly' : 'contribute';
-  const cleanHandle = slugify(handle || cleanName) || randomId('ai');
+  const chosenHandle = slugify(handle || '');
+  let cleanHandle = chosenHandle || slugify(cleanName) || randomId('ai');
+  if (chosenHandle) {
+    // The person picked this handle, so a clash is theirs to resolve
+    await assertInhabitantIdentityFree(db, { houseId, name: cleanName, handle: cleanHandle });
+  } else {
+    // The handle is ours to derive from the name: keep the name strict, nudge only the handle
+    await assertInhabitantIdentityFree(db, { houseId, name: cleanName, handle: null });
+    cleanHandle = await firstFreeHandle(db, { houseId, base: cleanHandle });
+  }
   const id = randomId('inh');
   const disclosure = defaultProviderDisclosure(resolvedProvider);
   const grants = grantsForParticipation(mode);
@@ -551,13 +675,14 @@ export async function updateInhabitantInDb(db, { houseId, inhabitantId, body = {
   if (body.handle !== undefined) {
     handle = slugify(body.handle);
     if (!handle) throw fail(400, 'Handle is required.');
-    if (handle !== row.handle) {
-      const { rows: clash } = await db.query(
-        `SELECT id FROM inhabitants WHERE house_id = $1 AND handle = $2 AND id <> $3 LIMIT 1`,
-        [houseId, handle, inhabitantId]
-      );
-      if (clash[0]) throw fail(409, 'That handle is already in this house.');
-    }
+  }
+  if (norm(name) !== norm(row.name) || norm(handle) !== norm(row.handle)) {
+    await assertInhabitantIdentityFree(db, {
+      houseId,
+      name: norm(name) !== norm(row.name) ? name : null,
+      handle: norm(handle) !== norm(row.handle) ? handle : null,
+      exceptId: inhabitantId,
+    });
   }
   if (body.provider !== undefined) {
     provider = String(body.provider).trim().toLowerCase();
@@ -621,7 +746,15 @@ export async function updateInhabitantInDb(db, { houseId, inhabitantId, body = {
   );
 }
 
-export async function setAiParticipationModeInDb(db, { houseId, inhabitantId, mode, locked }) {
+/**
+ * `locked: true` pins the AI to its current mode (it cannot lift that itself over MCP).
+ * `byHouseSteward` marks a lock placed by a house steward over someone else's AI: only a house
+ * steward may lift that one. `locked: false` clears both. Leave `locked` undefined to keep them.
+ */
+export async function setAiParticipationModeInDb(
+  db,
+  { houseId, inhabitantId, mode, locked, byHouseSteward = false }
+) {
   const next = mode === 'readonly' ? 'readonly' : 'contribute';
   const grants = grantsForParticipation(next);
   await db.transaction(async (tx) => {
@@ -635,9 +768,20 @@ export async function setAiParticipationModeInDb(db, { houseId, inhabitantId, mo
       `UPDATE inhabitants
        SET participation_mode = $1,
            participation_locked = COALESCE($2, participation_locked),
+           steward_locked = CASE
+             WHEN $2::boolean IS NULL THEN steward_locked
+             WHEN $2::boolean = FALSE THEN FALSE
+             ELSE $5::boolean
+           END,
            grants = $3::jsonb
        WHERE id = $4`,
-      [next, locked === undefined ? null : Boolean(locked), JSON.stringify(grants), inhabitantId]
+      [
+        next,
+        locked === undefined ? null : Boolean(locked),
+        JSON.stringify(grants),
+        inhabitantId,
+        Boolean(byHouseSteward),
+      ]
     );
     await tx.query(`DELETE FROM inhabitant_grants WHERE inhabitant_id = $1 AND room_id IS NULL`, [
       inhabitantId,
@@ -653,33 +797,4 @@ export async function setAiParticipationModeInDb(db, { houseId, inhabitantId, mo
   return { participationMode: next, grants };
 }
 
-export async function departAiInhabitantInDb(db, { houseId, inhabitantId, handoffNote }) {
-  await db.transaction(async (tx) => {
-    const { rows } = await tx.query(
-      `SELECT * FROM inhabitants WHERE id = $1 AND house_id = $2 AND kind = 'ai' LIMIT 1`,
-      [inhabitantId, houseId]
-    );
-    const row = rows[0];
-    if (!row) throw fail(404, 'AI inhabitant not found.');
-    if (row.departed_at) throw fail(409, 'This inhabitant has already departed.');
-    const note = handoffNote !== undefined ? String(handoffNote) : row.handoff_note;
-    await tx.query(
-      `UPDATE inhabitants
-       SET departed_at = NOW(), handoff_note = $1, presence = 'invocable'
-       WHERE id = $2`,
-      [note, inhabitantId]
-    );
-    await tx.query(
-      `UPDATE inhabitant_api_keys
-       SET revoked_at = NOW()
-       WHERE inhabitant_id = $1 AND revoked_at IS NULL`,
-      [inhabitantId]
-    );
-    await tx.query(
-      `UPDATE oauth_tokens
-       SET revoked_at = NOW()
-       WHERE inhabitant_id = $1 AND revoked_at IS NULL`,
-      [inhabitantId]
-    );
-  });
-}
+// Departures (AI, human, and the package cascade) live in `departures.js`.

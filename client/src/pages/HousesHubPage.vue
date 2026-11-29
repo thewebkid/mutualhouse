@@ -79,7 +79,6 @@ async function signOut() {
             >
               <div class="row row--between">
                 <span class="badge badge--primary">{{ h.roleLabel || 'Inhabitant' }}</span>
-                <span v-if="h.coordinates" class="badge badge--accent">Locality {{ h.coordinates }}</span>
               </div>
               <h2 class="card-title">{{ h.name }}</h2>
               <p class="card-text">{{ h.purpose || 'Purpose not yet written.' }}</p>

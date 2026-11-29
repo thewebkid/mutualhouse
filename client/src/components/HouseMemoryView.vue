@@ -67,15 +67,16 @@ const episodeForm = reactive({
 });
 
 const episodeRoom = computed(() => props.house.getRoom(episodeForm.roomId));
-const episodeUnwoven = computed(() => episodeRoom.value?.unwovenTurns ?? []);
+// Counted from the room's sequence, not from the turns loaded here: a room only holds its recent tail
+const episodeUnwovenCount = computed(() => episodeRoom.value?.unwovenCount ?? 0);
 
 function prefillRange() {
-  const turns = episodeUnwoven.value;
-  if (turns.length) {
-    episodeForm.fromTurnSeq = turns[0].seq;
-    episodeForm.toTurnSeq = turns[turns.length - 1].seq;
+  const room = episodeRoom.value;
+  const last = room?.lastTurnSeq || 1;
+  if (room && episodeUnwovenCount.value > 0) {
+    episodeForm.fromTurnSeq = room.maxWovenSeq + 1;
+    episodeForm.toTurnSeq = last;
   } else {
-    const last = episodeRoom.value?.lastTurnSeq || 1;
     episodeForm.fromTurnSeq = last;
     episodeForm.toTurnSeq = last;
   }
@@ -185,7 +186,7 @@ function roomSlug(id) {
           <input id="ep-to" v-model.number="episodeForm.toTurnSeq" class="field-control" type="number" :min="episodeForm.fromTurnSeq" required />
         </div>
         <p class="field-hint field--full">
-          {{ episodeUnwoven.length ? `${episodeUnwoven.length} unwoven turn${episodeUnwoven.length === 1 ? '' : 's'} in this room — range pre-filled.` : 'Every turn in this room has been woven.' }}
+          {{ episodeUnwovenCount ? `${episodeUnwovenCount} unwoven turn${episodeUnwovenCount === 1 ? '' : 's'} in this room — range pre-filled.` : 'Every turn in this room has been woven.' }}
         </p>
         <div v-for="s in EPISODE_SECTIONS" :key="s.key" class="field field--full">
           <label class="field-label" :for="`ep-${s.key}`">{{ s.label }}</label>

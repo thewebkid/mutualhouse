@@ -14,6 +14,8 @@ const loading = ref(true);
 const accepting = ref(false);
 const preview = ref(null);
 const error = ref('');
+// Names are unique among the people living in a house, so the invitee gets to pick theirs
+const displayName = ref('');
 
 const house = computed(() => preview.value?.house ?? preview.value?.invite?.house ?? {});
 const invite = computed(() => preview.value?.invite ?? preview.value ?? {});
@@ -23,6 +25,7 @@ const roleLabel = computed(() => invite.value.roleLabel ?? 'Inhabitant');
 const signInTarget = computed(() => ({ name: 'sign-in', query: { redirect: route.fullPath } }));
 
 onMounted(async () => {
+  displayName.value = globalState.currentUser?.name || String(globalState.currentUser?.email || '').split('@')[0];
   try {
     preview.value = await api.getInvitePreview(token.value);
   } catch (err) {
@@ -36,7 +39,7 @@ async function accept() {
   error.value = '';
   accepting.value = true;
   try {
-    const res = await api.acceptInvite(token.value);
+    const res = await api.acceptInvite(token.value, { name: displayName.value.trim() });
     await loadSessionAndHouses();
     const slug = res?.house?.slug ?? res?.houseSlug ?? house.value.slug;
     router.push(slug ? { name: 'house-shell', params: { slug } } : '/houses');
@@ -73,13 +76,24 @@ async function accept() {
           <h1>{{ houseName }}</h1>
           <div class="cluster">
             <span class="badge badge--primary">{{ roleLabel }}</span>
-            <span v-if="house.coordinates" class="badge badge--accent">Locality {{ house.coordinates }}</span>
           </div>
           <p v-if="house.purpose" class="prose">{{ house.purpose }}</p>
           <p class="muted">
             <template v-if="invitedBy">{{ invitedBy }} has invited you to inhabit this house. </template>
             Entering is intentional: you will meet the house through its record, its constitution, and its memory.
           </p>
+
+          <div v-if="globalState.currentUser" class="field">
+            <label class="field-label" for="invite-name">What should this house call you?</label>
+            <input
+              id="invite-name"
+              v-model="displayName"
+              class="field-control"
+              type="text"
+              maxlength="60"
+              autocomplete="off"
+            />
+          </div>
 
           <p v-if="error" class="form-error" role="alert">{{ error }}</p>
 

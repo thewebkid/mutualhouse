@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { globalState } from '../lib/state.js';
 import { sendTempoPulse, setRoomRoutingMode, toggleRoomPause } from '../lib/mut/house-orchestration.js';
 import { joinActiveRoomCall } from '../lib/webrtc-peer.js';
@@ -39,6 +39,24 @@ const paceLabel = computed(() => {
   return props.room.routingMode === 'authorized_auto'
     ? `${base} · ${props.room.consecutiveAiTurns}/${props.room.autoTurnCap}`
     : base;
+});
+
+// Someone who owes the room an episode summary, while their claim is live. The clock tick lets the line
+// disappear on its own if the summary never comes, without waiting for another room event.
+const clock = ref(Date.now());
+let clockTimer = null;
+onMounted(() => {
+  clockTimer = setInterval(() => (clock.value = Date.now()), 15000);
+});
+onBeforeUnmount(() => clearInterval(clockTimer));
+const weaving = computed(() => {
+  clock.value; // re-evaluate as time passes
+  const lease = props.room.activeWeaveLease;
+  if (!lease) return null;
+  return {
+    name: lease.inhabitant?.name ?? lease.inhabitantName ?? 'Someone',
+    range: `#${lease.fromSeq}–#${lease.toSeq}`,
+  };
 });
 
 const viewer = computed(() => props.house.viewer);
@@ -92,6 +110,9 @@ function joinCall() {
         </li>
         <li class="room-pace" :class="{ 'is-held': room.paused }">
           {{ paceLabel }}<template v-if="room.paused"> · AI routing paused</template>
+        </li>
+        <li v-if="weaving" class="room-pace" aria-live="polite">
+          {{ weaving.name }} is reading and summarizing turns {{ weaving.range }}
         </li>
       </ul>
     </div>

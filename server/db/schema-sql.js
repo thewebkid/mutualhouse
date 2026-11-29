@@ -451,4 +451,65 @@ ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS token_endpoint_auth_methods_s
 ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS jwks_uri TEXT;
 ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS jwks JSONB;
 ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS metadata_fetched_at TIMESTAMPTZ;
+
+-- Household tree, stewardship and rolling room memory ----------------------------------------
+
+-- A House steward can ground someone else's AI; only a steward can lift that lock.
+ALTER TABLE inhabitants ADD COLUMN IF NOT EXISTS steward_locked BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Names and handles are unique among the people currently living in a house. A departed
+-- inhabitant keeps its row (old turns still point at it) but gives its name back.
+ALTER TABLE inhabitants DROP CONSTRAINT IF EXISTS inhabitants_house_id_handle_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inhabitants_active_handle
+  ON inhabitants (house_id, LOWER(handle)) WHERE departed_at IS NULL;
+-- Older databases may already hold two live inhabitants with one name. Do not stop boot for that:
+-- the app checks the name before every write, so the index is a backstop.
+DO $$
+BEGIN
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_inhabitants_active_name
+    ON inhabitants (house_id, LOWER(BTRIM(name))) WHERE departed_at IS NULL;
+EXCEPTION WHEN unique_violation THEN
+  RAISE NOTICE 'idx_inhabitants_active_name skipped: duplicate active names already exist';
+END
+$$;
+
+-- Weave lease: one inhabitant at a time owes a room an episode summary.
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_inhabitant_id TEXT REFERENCES inhabitants(id) ON DELETE SET NULL;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_from_seq INTEGER;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_to_seq INTEGER;
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_expires_at TIMESTAMPTZ;
+
+-- Receipts describe the window an inhabitant was shown, not the whole room.
+ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS window_from_seq INTEGER;
+ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS window_to_seq INTEGER;
+ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS episode_ids JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS attachment_id TEXT;
+
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS page_count INTEGER;
+
+-- A weave wake is an invocation like any other: it lands in house_inbox, Door 2 listen, webhooks.
+-- Guarded so a boot never re-validates the whole table once the wider check is in place.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'inhabitant_invocations_reason_v2') THEN
+    ALTER TABLE inhabitant_invocations DROP CONSTRAINT IF EXISTS inhabitant_invocations_reason_check;
+    ALTER TABLE inhabitant_invocations ADD CONSTRAINT inhabitant_invocations_reason_v2
+      CHECK (reason IN ('invoked', 'authorized_auto', 'pulse', 'weave'));
+  END IF;
+END
+$$;
+
+-- Full-text recall. 'simple' keeps every language and PGlite behaving the same way.
+CREATE INDEX IF NOT EXISTS idx_turns_body_fts
+  ON turns USING GIN (to_tsvector('simple', COALESCE(body, '')));
+CREATE INDEX IF NOT EXISTS idx_episodes_fts
+  ON memory_episodes USING GIN (
+    to_tsvector('simple',
+      COALESCE(title, '') || ' ' || COALESCE(context_of_entry, '') || ' ' || COALESCE(texts_engaged, '') || ' ' ||
+      COALESCE(key_movements, '') || ' ' || COALESCE(living_edge, '') || ' ' || COALESCE(closing_posture, ''))
+  );
+CREATE INDEX IF NOT EXISTS idx_attachments_text_fts
+  ON attachments USING GIN (
+    to_tsvector('simple', COALESCE(file_name, '') || ' ' || COALESCE(transcript_text, ''))
+  );
 `;

@@ -109,6 +109,10 @@ export class ReadReceipt {
     'memoryVersion',
     'constitutionVersion',
     'excludedSealIds',
+    'windowFromSeq',
+    'windowToSeq',
+    'episodeIds',
+    'attachmentId',
     'contextSha256',
     'providerDisclosure',
     'createdAt',
@@ -119,6 +123,10 @@ export class ReadReceipt {
   turnIds = [];
   turnDigests = [];
   excludedSealIds = [];
+  windowFromSeq = null;
+  windowToSeq = null;
+  episodeIds = [];
+  attachmentId = null;
 
   constructor(def = {}, room = null) {
     this.room = room;
@@ -126,6 +134,16 @@ export class ReadReceipt {
     this.turnIds = Array.isArray(def.turnIds) ? [...def.turnIds] : [];
     this.turnDigests = Array.isArray(def.turnDigests) ? [...def.turnDigests] : [];
     this.excludedSealIds = Array.isArray(def.excludedSealIds) ? [...def.excludedSealIds] : [];
+    this.windowFromSeq = def.windowFromSeq ?? null;
+    this.windowToSeq = def.windowToSeq ?? null;
+    this.episodeIds = Array.isArray(def.episodeIds) ? [...def.episodeIds] : [];
+    this.attachmentId = def.attachmentId ?? null;
+  }
+
+  /** `#12–#46`, or an empty string for receipts written before windows existed. */
+  get windowLabel() {
+    if (this.windowFromSeq == null || this.windowToSeq == null) return '';
+    return `#${this.windowFromSeq}–#${this.windowToSeq}`;
   }
 
   static create(def = {}, room = null) {

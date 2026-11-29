@@ -4,8 +4,10 @@ import { Hono } from 'hono';
 import { OAuthError } from '@modelcontextprotocol/server';
 import {
   HUMAN_MEMBER_DEFAULT_GRANTS,
+  HUMAN_STEWARD_DEFAULT_GRANTS,
   INHABITANT_GRANTS,
-  canManageAi,
+  canConfigureAi,
+  canModerateAiParticipation,
 } from '../shared/models/inhabitant.js';
 import { slugify } from '../shared/lib/model-util.js';
 import { buildWelcomeMarkdown, normalizeByokProvider } from '../shared/lib/ai-hosts.js';
@@ -40,14 +42,22 @@ import {
   verifyDirectRunnerBearer,
 } from './auth/mcp-oauth.js';
 import {
+  NAME_TAKEN_MESSAGE,
+  assertInhabitantIdentityFree,
   createAiInhabitantInDb,
   createBlankHouseInDb,
-  departAiInhabitantInDb,
   hydrateHouseForViewer,
   mapInhabitantRow,
+  mapReceiptRow,
   setAiParticipationModeInDb,
   updateInhabitantInDb,
+  viewerRowCanConfigureAi,
 } from './services/house-service.js';
+import {
+  departAiInhabitantInDb,
+  departHumanInhabitantInDb,
+  setHumanStewardRoleInDb,
+} from './services/departures.js';
 import {
   executeRoomCommand,
   queryVisibleRoomEvents,
@@ -62,11 +72,13 @@ import {
   proposeConstitutionInDb,
   proposeOrAmendLivingSummaryInDb,
   ratifyOrWitnessConstitutionInDb,
+  searchHouseRecordsInDb,
 } from './services/memory-service.js';
 import {
   appendCallSignalInDb,
   buildLocalMediaSignature,
   commitRoomMediaUpload,
+  ensurePdfText,
   getLocalR2Path,
   heartbeatRoomCallInDb,
   joinRoomCallInDb,
@@ -77,6 +89,7 @@ import {
 } from './services/media-and-calls.js';
 import { transcribeAudioAttachmentSibling } from './services/byok-runner.js';
 import { buildHouseExportZipBytes } from './services/export-service.js';
+import { loadRoomWindow } from './services/room-window.js';
 import { handleInhabitantMcpRequest } from './mcp/house-mcp.js';
 import {
   encryptSecret,
@@ -85,7 +98,12 @@ import {
   sha256HexNode,
 } from './services/crypto.js';
 import { emitRoomWake, waitForWakeOrTimeout } from './services/wake-bus.js';
-import { claimInvocations, invocationToListenWake, saveInhabitantWake } from './services/invocations.js';
+import {
+  claimInvocations,
+  invocationToListenWake,
+  saveInhabitantWake,
+  trackDelivery,
+} from './services/invocations.js';
 
 let _app = null;
 
@@ -122,6 +140,10 @@ export function createServerApp() {
   app.onError((err, c) => {
     if (err instanceof OAuthError) {
       return c.json({ error: err.code, error_description: err.message }, 400);
+    }
+    // A race past our name check still lands on the database's unique index: same answer.
+    if (err?.code === '23505' && /inhabitants/.test(`${err.constraint ?? ''} ${err.message ?? ''}`)) {
+      return c.json({ error: NAME_TAKEN_MESSAGE }, 409);
     }
     const status = err.status || 400;
     return c.json({ error: err.message || 'Request failed.' }, status);
@@ -218,16 +240,12 @@ export function createServerApp() {
       const inhRow = inhRows[0];
       if (!inhRow) return c.json({ error: 'AI inhabitant not found.' }, 404);
       const { rows: viewerRows } = await db.query(
-        `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 AND kind = 'human' LIMIT 1`,
+        `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 AND kind = 'human' AND departed_at IS NULL LIMIT 1`,
         [inhRow.house_id, user.id]
       );
       const viewer = viewerRows[0];
       if (!viewer) return c.json({ error: 'You are not a human inhabitant of this House.' }, 403);
-      if (
-        !viewer.grants?.includes('house.manage') &&
-        viewer.id !== inhRow.steward_inhabitant_id &&
-        !viewer.is_founder
-      ) {
+      if (!viewerRowCanConfigureAi(viewer, inhRow)) {
         return c.json({ error: 'You do not tend this AI inhabitant.' }, 403);
       }
       const liveScopes = await loadLiveInhabitantScopes(db, inhRow.id);
@@ -251,15 +269,15 @@ export function createServerApp() {
       `SELECT i.*, h.name AS house_name, h.slug AS house_slug, h.coordinates AS house_coords, v.id AS viewer_id, v.grants AS viewer_grants, v.is_founder
        FROM inhabitants i
        JOIN houses h ON h.id = i.house_id
-       JOIN inhabitants v ON v.house_id = i.house_id AND v.user_id = $1 AND v.kind = 'human'
+       JOIN inhabitants v ON v.house_id = i.house_id AND v.user_id = $1 AND v.kind = 'human' AND v.departed_at IS NULL
        WHERE i.kind = 'ai' AND i.departed_at IS NULL`,
       [user.id]
     );
-    const allowed = candidates.filter(
-      (row) =>
-        row.viewer_grants?.includes?.('house.manage') ||
-        row.is_founder ||
-        row.steward_inhabitant_id === row.viewer_id
+    const allowed = candidates.filter((row) =>
+      viewerRowCanConfigureAi(
+        { id: row.viewer_id, kind: 'human', grants: row.viewer_grants, departed_at: null },
+        row
+      )
     );
     const mapped = [];
     for (const row of allowed) {
@@ -314,16 +332,12 @@ export function createServerApp() {
     if (!inhRow) return c.json({ error: 'AI inhabitant not found.' }, 404);
 
     const { rows: viewerRows } = await db.query(
-      `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 AND kind = 'human' LIMIT 1`,
+      `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 AND kind = 'human' AND departed_at IS NULL LIMIT 1`,
       [inhRow.house_id, user.id]
     );
     const viewer = viewerRows[0];
     if (!viewer) return c.json({ error: 'Forbidden.' }, 403);
-    if (
-      !viewer.grants?.includes('house.manage') &&
-      !viewer.is_founder &&
-      viewer.id !== inhRow.steward_inhabitant_id
-    ) {
+    if (!viewerRowCanConfigureAi(viewer, inhRow)) {
       return c.json({ error: 'Forbidden.' }, 403);
     }
 
@@ -569,11 +583,11 @@ export function createServerApp() {
     const { rows } = await db.query(
       `SELECT h.id, h.slug, h.name, h.coordinates, h.purpose, h.created_at,
               i.role_label, i.is_founder,
-              (SELECT COUNT(*) FROM inhabitants ih WHERE ih.house_id = h.id) AS inhabitant_count,
+              (SELECT COUNT(*) FROM inhabitants ih WHERE ih.house_id = h.id AND ih.departed_at IS NULL) AS inhabitant_count,
               (SELECT COUNT(*) FROM rooms rm WHERE rm.house_id = h.id AND rm.archived_at IS NULL) AS room_count
        FROM houses h
        JOIN inhabitants i ON i.house_id = h.id
-       WHERE i.user_id = $1 AND i.kind = 'human'
+       WHERE i.user_id = $1 AND i.kind = 'human' AND i.departed_at IS NULL
        ORDER BY h.created_at DESC`,
       [user.id]
     );
@@ -780,7 +794,9 @@ export function createServerApp() {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const originUrl = getOriginUrl(c.req.url);
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
-    const roleLabel = String(body.roleLabel || 'Inhabitant').trim();
+    // `member` (default) or `steward`: the role is the grant set the invitee arrives with
+    const inviteRole = body.role === 'steward' ? 'steward' : 'member';
+    const roleLabel = String(body.roleLabel || (inviteRole === 'steward' ? 'Steward' : 'Inhabitant')).trim();
 
     const inviteId = randomId('inv');
     await db.query(
@@ -793,7 +809,7 @@ export function createServerApp() {
         ctx.viewer.id,
         email,
         roleLabel,
-        JSON.stringify(HUMAN_MEMBER_DEFAULT_GRANTS),
+        JSON.stringify(inviteRole === 'steward' ? HUMAN_STEWARD_DEFAULT_GRANTS : HUMAN_MEMBER_DEFAULT_GRANTS),
         tokenHash,
         expiresAt.toISOString(),
       ]
@@ -813,6 +829,7 @@ export function createServerApp() {
       url: inviteUrl,
       inviteUrl,
       email,
+      role: inviteRole,
       roleLabel,
       expiresAt: expiresAt.toISOString(),
       ...emailDelivery,
@@ -858,6 +875,7 @@ export function createServerApp() {
     const user = await getSessionUser(c, db);
     if (!user) return c.json({ error: 'Sign in first to accept this invitation.' }, 401);
 
+    const acceptBody = await c.req.json().catch(() => ({}));
     const tokenHash = sha256HexNode(c.req.param('token'));
     const result = await db.transaction(async (tx) => {
       const { rows } = await tx.query(
@@ -875,29 +893,42 @@ export function createServerApp() {
       }
 
       const { rows: existing } = await tx.query(
-        `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 LIMIT 1`,
+        `SELECT * FROM inhabitants WHERE house_id = $1 AND user_id = $2 AND kind = 'human'
+         ORDER BY (departed_at IS NULL) DESC, created_at DESC LIMIT 1`,
         [inv.house_id, user.id]
       );
-      let inhId = existing[0]?.id;
+      const prior = existing[0] ?? null;
+      let inhId = prior && !prior.departed_at ? prior.id : null;
       if (!inhId) {
-        inhId = randomId('inh');
-        const baseHandle = slugify(user.name || user.email.split('@')[0]) || 'member';
-        const handle = `${baseHandle}-${inhId.slice(-4)}`;
-        await tx.query(
-          `INSERT INTO inhabitants (
-            id, house_id, kind, user_id, name, handle, role_label,
-            provider, door_type, grants, presence, last_seen_at
-          ) VALUES ($1,$2,'human',$3,$4,$5,$6,'human','web',$7::jsonb,'participating',NOW())`,
-          [
-            inhId,
-            inv.house_id,
-            user.id,
-            user.name || user.email,
-            handle,
-            inv.role_label || 'Inhabitant',
-            JSON.stringify(inv.grants?.length ? inv.grants : HUMAN_MEMBER_DEFAULT_GRANTS),
-          ]
-        );
+        // New here, or coming back after leaving. Either way the name has to be free right now.
+        inhId = prior?.id ?? randomId('inh');
+        const chosenName = String(acceptBody.name || user.name || user.email).trim();
+        const baseHandle = slugify(chosenName || user.email.split('@')[0]) || 'member';
+        const handle = `${baseHandle}-${randomId('h').slice(-4)}`;
+        await assertInhabitantIdentityFree(tx, {
+          houseId: inv.house_id,
+          name: chosenName,
+          handle,
+          exceptId: prior?.id ?? null,
+        });
+        const grants = JSON.stringify(inv.grants?.length ? inv.grants : HUMAN_MEMBER_DEFAULT_GRANTS);
+        if (prior) {
+          await tx.query(
+            `UPDATE inhabitants
+             SET departed_at = NULL, name = $2, handle = $3, role_label = $4, grants = $5::jsonb,
+                 presence = 'participating', last_seen_at = NOW()
+             WHERE id = $1`,
+            [inhId, chosenName, handle, inv.role_label || 'Inhabitant', grants]
+          );
+        } else {
+          await tx.query(
+            `INSERT INTO inhabitants (
+              id, house_id, kind, user_id, name, handle, role_label,
+              provider, door_type, grants, presence, last_seen_at
+            ) VALUES ($1,$2,'human',$3,$4,$5,$6,'human','web',$7::jsonb,'participating',NOW())`,
+            [inhId, inv.house_id, user.id, chosenName, handle, inv.role_label || 'Inhabitant', grants]
+          );
+        }
       }
 
       await tx.query(
@@ -961,12 +992,12 @@ export function createServerApp() {
     });
     const target = ctx?.fullHouse.getInhabitant(inhId);
     const selfProfile = ctx?.viewer?.id === inhId && ctx.viewer.isHuman;
-    if (!ctx || !(selfProfile || canManageAi(ctx.viewer, target))) {
+    if (!ctx || !(selfProfile || canConfigureAi(ctx.viewer, target))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
 
     const body = await c.req.json();
-    if (selfProfile && !canManageAi(ctx.viewer, target)) {
+    if (selfProfile && !canConfigureAi(ctx.viewer, target)) {
       const allowed = ['name', 'bio', 'hobbies', 'useGravatar', 'signatureNotes'];
       for (const key of Object.keys(body)) {
         if (!allowed.includes(key)) delete body[key];
@@ -999,7 +1030,8 @@ export function createServerApp() {
       houseIdOrSlug: targetRows[0].house_id,
       viewerUserId: user.id,
     });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+    const aiTarget = ctx?.fullHouse.getInhabitant(inhId);
+    if (!ctx || !canModerateAiParticipation(ctx.viewer, aiTarget)) {
       return c.json({ error: 'Permission required.' }, 403);
     }
     const body = await c.req.json().catch(() => ({}));
@@ -1008,6 +1040,8 @@ export function createServerApp() {
       inhabitantId: inhId,
       mode: body.mode || body.participationMode,
       locked: body.locked,
+      // A lock a house steward places over someone else's AI is theirs to lift
+      byHouseSteward: !canConfigureAi(ctx.viewer, aiTarget),
     });
     for (const room of ctx.fullHouse.activeRooms || []) emitRoomWake(room.id, ctx.fullHouse.id);
     const refreshed = await hydrateHouseForViewer(db, {
@@ -1027,7 +1061,7 @@ export function createServerApp() {
       viewerUserId: user.id,
     });
     const target = ctx?.fullHouse.getInhabitant(inhId);
-    const allowed = ctx && (ctx.viewer.id === inhId || canManageAi(ctx.viewer, target));
+    const allowed = ctx && (ctx.viewer.id === inhId || canConfigureAi(ctx.viewer, target));
     if (!allowed) return c.json({ error: 'Permission required.' }, 403);
     const body = await c.req.json();
     const signed = await presignInhabitantAvatar(getOriginUrl(c.req.url), {
@@ -1047,7 +1081,7 @@ export function createServerApp() {
     const houseId = (await db.query(`SELECT house_id FROM inhabitants WHERE id = $1`, [inhId])).rows[0]?.house_id;
     const ctx = await hydrateHouseForViewer(db, { houseIdOrSlug: houseId, viewerUserId: user.id });
     const target = ctx?.fullHouse.getInhabitant(inhId);
-    if (!ctx || !(ctx.viewer.id === inhId || canManageAi(ctx.viewer, target))) {
+    if (!ctx || !(ctx.viewer.id === inhId || canConfigureAi(ctx.viewer, target))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
     const body = await c.req.json().catch(() => ({}));
@@ -1062,32 +1096,76 @@ export function createServerApp() {
     if (!user) return c.json({ error: 'Authentication required.' }, 401);
 
     const inhId = c.req.param('inhabitantId');
-    const { rows: targetRows } = await db.query(
-      `SELECT * FROM inhabitants WHERE id = $1 AND kind = 'ai' LIMIT 1`,
-      [inhId]
-    );
-    if (!targetRows[0]) return c.json({ error: 'AI inhabitant not found.' }, 404);
+    const { rows: targetRows } = await db.query(`SELECT * FROM inhabitants WHERE id = $1 LIMIT 1`, [inhId]);
+    if (!targetRows[0]) return c.json({ error: 'Inhabitant not found.' }, 404);
+    const houseId = targetRows[0].house_id;
 
-    const ctx = await hydrateHouseForViewer(db, {
-      houseIdOrSlug: targetRows[0].house_id,
-      viewerUserId: user.id,
-    });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
-      return c.json({ error: 'Permission required.' }, 403);
+    const ctx = await hydrateHouseForViewer(db, { houseIdOrSlug: houseId, viewerUserId: user.id });
+    if (!ctx) return c.json({ error: 'Permission required.' }, 403);
+    const body = await c.req.json().catch(() => ({}));
+    const originUrl = getOriginUrl(c.req.url);
+
+    // A human leaves (or a steward removes them), and their AIs go with them.
+    if (targetRows[0].kind === 'human') {
+      const leavingSelf = ctx.viewer.id === inhId;
+      if (!leavingSelf && !ctx.viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE)) {
+        return c.json({ error: 'Only a house steward can remove someone from the house.' }, 403);
+      }
+      const departed = await departHumanInhabitantInDb(db, {
+        houseId,
+        humanId: inhId,
+        actorId: ctx.viewer.id,
+        handoffNote: body.handoffNote,
+        originUrl,
+      });
+      if (leavingSelf) return c.json({ left: true, departedIds: departed.departedIds });
+      const refreshed = await hydrateHouseForViewer(db, { houseIdOrSlug: houseId, viewerUserId: user.id });
+      return c.json({
+        departedIds: departed.departedIds,
+        inhabitant: refreshed.viewerHouse.getInhabitant(inhId)?.def,
+      });
     }
 
-    const body = await c.req.json().catch(() => ({}));
+    // One AI goes. Only the human who welcomed it can send it away on its own.
+    if (!canConfigureAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+      return c.json(
+        { error: 'An AI companion stays or goes with the human who welcomed it. A steward can ground it, not remove it.' },
+        403
+      );
+    }
     await departAiInhabitantInDb(db, {
-      houseId: targetRows[0].house_id,
+      houseId,
       inhabitantId: inhId,
       handoffNote: body.handoffNote,
+      actorId: ctx.viewer.id,
+      originUrl,
     });
 
-    const refreshed = await hydrateHouseForViewer(db, {
-      houseIdOrSlug: targetRows[0].house_id,
+    const refreshed = await hydrateHouseForViewer(db, { houseIdOrSlug: houseId, viewerUserId: user.id });
+    return c.json({ inhabitant: refreshed.viewerHouse.getInhabitant(inhId)?.def });
+  });
+
+  app.patch('/api/houses/:houseId/inhabitants/:inhabitantId/role', async (c) => {
+    const db = await getDb();
+    const user = await getSessionUser(c, db);
+    if (!user) return c.json({ error: 'Authentication required.' }, 401);
+
+    const ctx = await hydrateHouseForViewer(db, {
+      houseIdOrSlug: c.req.param('houseId'),
       viewerUserId: user.id,
     });
-    return c.json({ inhabitant: refreshed.viewerHouse.getInhabitant(inhId)?.def });
+    if (!ctx || !ctx.viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE)) {
+      return c.json({ error: 'Steward permission required.' }, 403);
+    }
+    const body = await c.req.json().catch(() => ({}));
+    if (body.role !== 'steward' && body.role !== 'member') {
+      return c.json({ error: 'Role must be "steward" or "member".' }, 400);
+    }
+    const targetId = c.req.param('inhabitantId');
+    await setHumanStewardRoleInDb(db, { houseId: ctx.fullHouse.id, targetId, role: body.role });
+    const refreshed = await hydrateHouseForViewer(db, { houseIdOrSlug: ctx.fullHouse.id, viewerUserId: user.id });
+    // Demoting yourself drops you out of steward views, so tell the client what the viewer holds now
+    return c.json({ inhabitant: refreshed.viewerHouse.getInhabitant(targetId)?.def });
   });
 
   app.post('/api/inhabitants/:inhabitantId/keys', async (c) => {
@@ -1106,7 +1184,7 @@ export function createServerApp() {
       houseIdOrSlug: targetRows[0].house_id,
       viewerUserId: user.id,
     });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+    if (!ctx || !canConfigureAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
 
@@ -1144,7 +1222,7 @@ export function createServerApp() {
       houseIdOrSlug: targetRows[0].house_id,
       viewerUserId: user.id,
     });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+    if (!ctx || !canConfigureAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
 
@@ -1177,7 +1255,7 @@ export function createServerApp() {
       houseIdOrSlug: targetRows[0].house_id,
       viewerUserId: user.id,
     });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+    if (!ctx || !canConfigureAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
 
@@ -1236,7 +1314,7 @@ export function createServerApp() {
       houseIdOrSlug: targetRows[0].house_id,
       viewerUserId: user.id,
     });
-    if (!ctx || !canManageAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
+    if (!ctx || !canConfigureAi(ctx.viewer, ctx.fullHouse.getInhabitant(inhId))) {
       return c.json({ error: 'Permission required.' }, 403);
     }
 
@@ -1275,9 +1353,52 @@ export function createServerApp() {
     });
     if (!ctx) return { error: c.json({ error: 'Forbidden.' }, 403) };
     const room = ctx.fullHouse.getRoom(roomId);
-    if (!room) return { error: c.json({ error: 'Room not accessible.' }, 403) };
+    // `viewerHouse` already hides another inhabitant's private rooms; a room missing there is not this person's to open
+    if (!room || !ctx.viewerHouse.getRoom(roomId)) {
+      return { error: c.json({ error: 'Room not accessible.' }, 403) };
+    }
     return { user, ctx, room };
   }
+
+  // Older turns, on demand: a room loads its recent tail, and history comes in slices.
+  app.get('/api/rooms/:roomId/turns', async (c) => {
+    const db = await getDb();
+    const roomId = c.req.param('roomId');
+    const auth = await requireRoomViewer(c, db, roomId);
+    if (auth.error) return auth.error;
+
+    const viewer = auth.ctx.viewer;
+    const window = await loadRoomWindow(db, {
+      room: auth.room,
+      viewer,
+      afterSeq: c.req.query('afterSeq'),
+      fromSeq: c.req.query('fromSeq'),
+      toSeq: c.req.query('toSeq'),
+      limit: c.req.query('limit') ?? 50,
+      originUrl: getOriginUrl(c.req.url),
+    });
+    const receiptIds = [...new Set(window.turns.map((t) => t.readReceiptId).filter(Boolean))];
+    const { rows: receiptRows } = receiptIds.length
+      ? await db.query(`SELECT * FROM read_receipts WHERE id = ANY($1::text[]) AND room_id = $2`, [receiptIds, roomId])
+      : { rows: [] };
+    return c.json({
+      turns: window.turns.map((t) => t.toVisibleDef(viewer)),
+      receipts: receiptRows.map(mapReceiptRow),
+      window: { fromSeq: window.fromSeq, toSeq: window.toSeq, hasEarlier: window.hasEarlier },
+    });
+  });
+
+  // One receipt, for a turn whose receipt was not loaded with the room's recent tail
+  app.get('/api/receipts/:receiptId', async (c) => {
+    const db = await getDb();
+    const user = await getSessionUser(c, db);
+    if (!user) return c.json({ error: 'Authentication required.' }, 401);
+    const { rows } = await db.query(`SELECT * FROM read_receipts WHERE id = $1 LIMIT 1`, [c.req.param('receiptId')]);
+    if (!rows[0]) return c.json({ error: 'Receipt not found.' }, 404);
+    const auth = await requireRoomViewer(c, db, rows[0].room_id);
+    if (auth.error) return auth.error;
+    return c.json({ receipt: mapReceiptRow(rows[0]) });
+  });
 
   app.post('/api/rooms/:roomId/commands', async (c) => {
     const db = await getDb();
@@ -1354,7 +1475,7 @@ export function createServerApp() {
     if (!targetAi || !targetAi.isAi) {
       return c.json({ error: 'Select an AI inhabitant to generate a packet.' }, 400);
     }
-    if (!canManageAi(auth.ctx.viewer, targetAi)) {
+    if (!canConfigureAi(auth.ctx.viewer, targetAi)) {
       return c.json({ error: 'Only the human who tends this AI can carry its packets.' }, 403);
     }
 
@@ -1379,7 +1500,7 @@ export function createServerApp() {
     if (!targetAi || !targetAi.isAi) {
       return c.json({ error: 'Select the AI inhabitant whose reply you are pasting.' }, 400);
     }
-    if (!canManageAi(auth.ctx.viewer, targetAi)) {
+    if (!canConfigureAi(auth.ctx.viewer, targetAi)) {
       return c.json({ error: 'Only the human who tends this AI can carry its packets.' }, 403);
     }
 
@@ -1497,13 +1618,35 @@ export function createServerApp() {
     return c.json({ constitution });
   });
 
-  app.get('/api/houses/:houseId/export', async (c) => {
+  // "Remember when we talked about…": episodes, turns, and the text of voice notes and PDFs
+  app.get('/api/houses/:houseId/search', async (c) => {
     const db = await getDb();
     const user = await getSessionUser(c, db);
     if (!user) return c.json({ error: 'Authentication required.' }, 401);
     const ctx = await hydrateHouseForViewer(db, {
       houseIdOrSlug: c.req.param('houseId'),
       viewerUserId: user.id,
+    });
+    if (!ctx) return c.json({ error: 'Forbidden.' }, 403);
+    const result = await searchHouseRecordsInDb(db, {
+      house: ctx.fullHouse,
+      viewer: ctx.viewer,
+      query: c.req.query('q'),
+      roomSlug: c.req.query('room') || null,
+      limit: c.req.query('limit'),
+    });
+    return c.json(result);
+  });
+
+  app.get('/api/houses/:houseId/export', async (c) => {
+    const db = await getDb();
+    const user = await getSessionUser(c, db);
+    if (!user) return c.json({ error: 'Authentication required.' }, 401);
+    // Leaving takes everything: the export is the one read that wants the whole history, not the recent tail
+    const ctx = await hydrateHouseForViewer(db, {
+      houseIdOrSlug: c.req.param('houseId'),
+      viewerUserId: user.id,
+      turnLimitPerRoom: null,
     });
     if (!ctx || !ctx.viewer.can(INHABITANT_GRANTS.HOUSE_MANAGE)) {
       return c.json({ error: 'Steward permission required to export the House.' }, 403);
@@ -1561,6 +1704,14 @@ export function createServerApp() {
       db.query(`SELECT * FROM attachments WHERE id = $1`, [attachmentId])
         .then(({ rows }) => transcribeAudioAttachmentSibling(db, { attachmentRow: rows[0] }))
         .catch(() => {});
+    } else if (attachment.kind === 'pdf') {
+      // Read the text once, now, so it is there for whoever opens or searches the file next
+      trackDelivery(
+        db
+          .query(`SELECT * FROM attachments WHERE id = $1`, [attachmentId])
+          .then(({ rows }) => ensurePdfText(db, rows[0]))
+          .catch((err) => console.warn('[pdf]', err.message))
+      );
     }
 
     return c.json({ attachment });

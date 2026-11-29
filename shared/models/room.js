@@ -29,6 +29,7 @@ export class Room {
     'eventCursor',
     'archivedAt',
     'createdAt',
+    'weaveLease',
     'turns',
     'seals',
     'receipts',
@@ -48,6 +49,8 @@ export class Room {
   seals = [];
   receipts = [];
   callSession = null;
+  // { inhabitantId, fromSeq, toSeq, expiresAt } while someone owes the room an episode summary
+  weaveLease = null;
 
   constructor(def = {}, house = null) {
     this.house = house;
@@ -68,6 +71,7 @@ export class Room {
       ? def.turns.map((t) => Turn.create(t, this)).sort((a, b) => a.seq - b.seq)
       : [];
     this.callSession = def.callSession ? CallSession.create(def.callSession, this) : null;
+    this.weaveLease = def.weaveLease?.inhabitantId ? { ...def.weaveLease } : null;
 
     if (house?.id && !this.houseId) {
       this.houseId = house.id;
@@ -104,13 +108,80 @@ export class Room {
     return active.length ? active[active.length - 1] : null;
   }
 
+  /** Episodes woven for this room, oldest first. */
+  get episodes() {
+    return (this.house?.memory?.episodes ?? [])
+      .filter((e) => e.roomId === this.id)
+      .slice()
+      .sort(
+        (a, b) =>
+          Number(a.toTurnSeq || 0) - Number(b.toTurnSeq || 0) ||
+          String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+      );
+  }
+
+  /** Highest turn seq already summarized by an episode (0 when nothing is woven). */
+  get maxWovenSeq() {
+    return this.episodes.reduce((max, ep) => Math.max(max, Number(ep.toTurnSeq || 0)), 0);
+  }
+
   /**
    * Turns since the most recent `MemoryEpisode` woven for this room.
    */
   get unwovenTurns() {
-    const episodes = (this.house?.memory?.episodes ?? []).filter((e) => e.roomId === this.id);
-    const maxWovenSeq = episodes.reduce((max, ep) => Math.max(max, Number(ep.toTurnSeq || 0)), 0);
+    const maxWovenSeq = this.maxWovenSeq;
     return this.turns.filter((t) => !t.sealedStub && t.seq > maxWovenSeq);
+  }
+
+  /**
+   * Turns not yet summarized by an episode, counted from the room's sequence rather than from the
+   * turns loaded here (a room only holds its recent turns in memory).
+   */
+  get unwovenCount() {
+    return Math.max(0, Number(this.lastTurnSeq || 0) - this.maxWovenSeq);
+  }
+
+  /** True while older turns exist that this room has not loaded. */
+  get hasEarlierTurns() {
+    const first = this.turns[0]?.seq;
+    return Boolean(first && first > 1);
+  }
+
+  /** The weave lease, only while it has not expired. */
+  get activeWeaveLease() {
+    const lease = this.weaveLease;
+    if (!lease?.inhabitantId) return null;
+    const expires = lease.expiresAt ? new Date(lease.expiresAt).getTime() : 0;
+    if (!expires || expires <= Date.now()) return null;
+    return { ...lease, inhabitant: this.house?.getInhabitant(lease.inhabitantId) ?? null };
+  }
+
+  /**
+   * What a reader needs to catch up on this room without replaying it: the most recent
+   * `fullCount` episodes in full, and a one-line index of every earlier one.
+   */
+  buildEpisodeSpine({ fullCount = 3 } = {}) {
+    const all = this.episodes;
+    const recent = fullCount > 0 ? all.slice(-fullCount) : [];
+    const older = all.slice(0, all.length - recent.length);
+    const lines = [];
+    if (older.length) {
+      lines.push(`### Earlier episodes in #${this.slug} (ask for the turn range to read them)`);
+      for (const ep of older) {
+        lines.push(`- ${ep.episodeDate} · ${ep.title} · turns #${ep.fromTurnSeq}–#${ep.toTurnSeq} · \`${ep.id}\``);
+      }
+      lines.push('');
+    }
+    for (const ep of recent) {
+      lines.push(ep.toMarkdown(), '');
+    }
+    return {
+      recent,
+      older,
+      episodeIds: all.map((ep) => ep.id),
+      maxWovenSeq: this.maxWovenSeq,
+      markdown: lines.join('\n').trim(),
+    };
   }
 
   /**
@@ -118,9 +189,9 @@ export class Room {
    * For AI inhabitants (`viewer.kind === 'ai'`), sealed sibling turns are omitted
    * completely so neither their text nor existence biases independent first readings.
    */
-  visibleTurnsFor(viewer) {
+  visibleTurnsFor(viewer, turns = this.turns) {
     const result = [];
-    for (const turn of this.turns) {
+    for (const turn of turns) {
       const seal = turn.seal;
       if (seal && seal.hidesTurnFrom(turn, viewer)) {
         if (viewer?.kind === 'human') {

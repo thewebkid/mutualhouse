@@ -11,12 +11,17 @@ function isIdentChar(ch) {
   return /[\p{L}\p{N}_]/u.test(ch || '');
 }
 
+// An inhabitant is shown by name alone.
 export function inhabitantDisplayTitle(inhabitant) {
   if (inhabitant?.displayTitle) return String(inhabitant.displayTitle);
+  return String(inhabitant?.name || '').trim();
+}
+
+// Older turns, packets and trained habits still write `@Doc · 001`. It keeps resolving, silently.
+function legacyArrivalAlias(inhabitant) {
   const name = String(inhabitant?.name || '').trim();
   if (!name) return '';
-  const pad = String(inhabitant?.arrivalNumber ?? 1).padStart(3, '0');
-  return `${name} · ${pad}`;
+  return `${name} · ${String(inhabitant?.arrivalNumber ?? 1).padStart(3, '0')}`;
 }
 
 function isAi(inhabitant) {
@@ -31,6 +36,7 @@ function aliasesFor(inhabitant) {
     inhabitant.handle,
     inhabitant.name,
     inhabitantDisplayTitle(inhabitant),
+    legacyArrivalAlias(inhabitant),
   ];
   const out = [];
   const seen = new Set();

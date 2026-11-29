@@ -55,8 +55,7 @@ const resourceUrl = computed(() => target.value?.resource ?? query.value.resourc
 const inhabitantTitle = computed(() => {
   const inh = inhabitant.value;
   if (!inh) return 'an AI inhabitant';
-  const pad = String(inh.arrivalNumber ?? 1).padStart(3, '0');
-  return `${inh.name} ${pad}`;
+  return inh.name;
 });
 const scopes = computed(() => {
   const fromDetails = target.value?.scopes;
@@ -152,7 +151,6 @@ async function decide(decision) {
                   <p class="label">{{ inhabitantTitle }}</p>
                   <p class="meta">
                     {{ inhabitant?.provider ?? 'AI' }}
-                    <template v-if="house?.coordinates"> · Locality {{ house.coordinates }}</template>
                   </p>
                 </div>
                 <span class="badge badge--accent">AI inhabitant</span>
