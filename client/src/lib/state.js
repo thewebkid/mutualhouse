@@ -40,19 +40,28 @@ export const globalState = reactive({
     error: null,
   },
 
-  // 2-Occupant Room Audio/Video Call state
+  // Room Audio/Video Call state (up to 3 humans in a peer-to-peer mesh)
   call: {
-    status: 'idle', // 'idle' | 'joining' | 'ringing' | 'connected' | 'failed'
+    // 'idle' | 'joining' | 'ringing' (alone) | 'connecting' | 'connected' | 'reconnecting' | 'failed'
+    status: 'idle',
     roomId: null,
     sessionId: null,
-    polite: false,
+    participantSessionId: null, // ours for this join; changes on every join
     audioEnabled: true,
     videoEnabled: true,
     screenSharing: false,
-    localStream: null,
-    remoteStream: null,
-    peerInhabitantId: null,
+    localStream: null, // mic + camera; never swapped for the screen
+    localScreenStream: null,
+    // inhabitantId -> { status, audioEnabled, videoEnabled, screenSharing, cameraStream, screenStream }
+    peers: {},
+    turnConfigured: null, // null until the server has said; false means STUN only
     error: null,
+    startedAt: null,
+    // Where the call lives: the full-viewport overlay, its own window, or a slim bar
+    viewMode: 'theater', // 'theater' | 'popout' | 'minimized'
+    layout: 'grid', // 'grid' | 'presentation' (switches itself when someone shares)
+    chatOpen: false,
+    popupBlocked: false,
   },
 });
 

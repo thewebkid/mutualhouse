@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { globalState } from '../lib/state.js';
 import { sendTempoPulse, setRoomRoutingMode, toggleRoomPause } from '../lib/mut/house-orchestration.js';
-import { joinActiveRoomCall } from '../lib/webrtc-peer.js';
+import { startRoomCall } from '../lib/webrtc-peer.js';
 import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
 import InhabitantMark from './InhabitantMark.vue';
@@ -95,7 +95,7 @@ function openInspector(tab) {
 }
 
 function joinCall() {
-  joinActiveRoomCall({ video: true, audio: true });
+  startRoomCall();
 }
 </script>
 

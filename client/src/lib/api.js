@@ -209,8 +209,12 @@ export const api = {
       method: 'POST',
       body: mediaState,
     }),
-  leaveRoomCall: (roomId) =>
-    request(`/api/rooms/${encodeURIComponent(roomId)}/call/leave`, { method: 'POST' }),
+  // Naming our join id means a late "leave" from an old tab cannot remove the seat a newer join took
+  leaveRoomCall: (roomId, participantSessionId = null) =>
+    request(`/api/rooms/${encodeURIComponent(roomId)}/call/leave`, {
+      method: 'POST',
+      body: participantSessionId ? { participantSessionId } : {},
+    }),
 
   // 1-Click House Export (.zip)
   exportHouseZip: (houseId) =>

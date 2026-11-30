@@ -1,285 +1,386 @@
 import { api } from './api.js';
 import { globalState, getActiveRoom, showError } from './state.js';
-
-let _pc = null;
-let _makingOffer = false;
-let _ignoreOffer = false;
-let _signalCursor = 0;
-let _pollTimer = null;
-let _heartbeatTimer = null;
-let _cameraVideoTrack = null;
+import { P2PCallTransport } from './call-transport.js';
+import { closeCallPopout, openCallPopout } from './call-popout.js';
 
 /**
- * Wait until `iceGatheringState === 'complete'` (or `timeoutMs` cap) so we send
- * ONE gathered SDP over stateless Fluid Compute HTTP rather than 50 trickle POSTs.
+ * Call controller: the glue between the server's view of the call (join, poll, heartbeat, leave) and
+ * `P2PCallTransport`, which owns the peer connections. It writes everything the UI needs to
+ * `globalState.call`; components never touch a connection.
  */
-function waitForIceGathering(pc, timeoutMs = 2500) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      pc.removeEventListener('icegatheringstatechange', check);
-      resolve();
-    }, timeoutMs);
-    function check() {
-      if (pc.iceGatheringState === 'complete') {
-        clearTimeout(timer);
-        pc.removeEventListener('icegatheringstatechange', check);
-        resolve();
-      }
-    }
-    pc.addEventListener('icegatheringstatechange', check);
-  });
+
+const POLL_MS = 900;
+const HEARTBEAT_MS = 5000;
+
+const NAT_FAILURE = 'Peer connection failed across NAT/firewall.';
+const NO_RELAY_FAILURE =
+  'Could not connect. This house has no relay server (TURN) configured, so strict networks and firewalls can block the call.';
+
+let _transport = null;
+let _pollTimer = null;
+let _heartbeatTimer = null;
+let _polling = false; // single flight: one poll at a time, however slow ICE gathering is
+let _rejoining = false;
+let _signalCursor = 0;
+let _someoneSharing = false;
+
+const call = globalState.call;
+
+// ---------------------------------------------------------------------------
+// Join
+// ---------------------------------------------------------------------------
+
+/**
+ * Start a call from a click. When `popout` is set the window is opened FIRST, synchronously, because an
+ * `await` (like asking for the camera) would use up the click's permission to open a popup.
+ */
+export function startRoomCall({ popout = false, video = true, audio = true } = {}) {
+  if (popout) openCallPopout();
+  return joinActiveRoomCall({ video, audio });
 }
 
 export async function joinActiveRoomCall({ video = true, audio = true } = {}) {
   const room = getActiveRoom();
   if (!room) return;
-  if (globalState.call.status !== 'idle') {
+  if (call.status !== 'idle') {
     await leaveActiveRoomCall();
   }
 
-  globalState.call.error = null;
-  globalState.call.status = 'joining';
-  globalState.call.roomId = room.id;
-  globalState.call.audioEnabled = audio;
-  globalState.call.videoEnabled = video;
+  call.error = null;
+  call.status = 'joining';
+  call.roomId = room.id;
+  call.audioEnabled = audio;
+  call.videoEnabled = video;
+  call.startedAt = Date.now();
 
   try {
-    // Acquire user media first inside the tap gesture
+    // Acquire user media first, inside the tap gesture
     const localStream = await navigator.mediaDevices.getUserMedia({
       audio: audio ? { echoCancellation: true, noiseSuppression: true } : false,
       video: video ? { width: { ideal: 1280 }, height: { ideal: 720 } } : false,
     });
-    globalState.call.localStream = localStream;
-    _cameraVideoTrack = localStream.getVideoTracks()[0] ?? null;
+    call.localStream = localStream;
 
-    const joinRes = await api.joinRoomCall(room.id, {
-      audioEnabled: audio,
-      videoEnabled: video,
-    });
+    const joinRes = await api.joinRoomCall(room.id, { audioEnabled: audio, videoEnabled: video });
+    attachTransport(joinRes);
 
-    globalState.call.sessionId = joinRes.session.id;
-    globalState.call.polite = Boolean(joinRes.polite);
-    globalState.call.peerInhabitantId = joinRes.peerInhabitantId ?? null;
-    globalState.call.status = joinRes.peerInhabitantId ? 'ringing' : 'ringing';
-    _signalCursor = joinRes.lastSignalSeq ?? 0;
-
-    const remoteStream = new MediaStream();
-    globalState.call.remoteStream = remoteStream;
-
-    _pc = new RTCPeerConnection({
-      iceServers: joinRes.iceServers || [{ urls: 'stun:stun.cloudflare.com:3478' }],
-      iceTransportPolicy: 'all',
-    });
-
-    for (const track of localStream.getTracks()) {
-      _pc.addTrack(track, localStream);
-    }
-
-    _pc.ontrack = ({ track, streams }) => {
-      if (streams?.[0]) {
-        globalState.call.remoteStream = streams[0];
-      } else {
-        remoteStream.addTrack(track);
-      }
-      globalState.call.status = 'connected';
-    };
-
-    _pc.oniceconnectionstatechange = () => {
-      if (!_pc) return;
-      if (_pc.iceConnectionState === 'connected' || _pc.iceConnectionState === 'completed') {
-        globalState.call.status = 'connected';
-      } else if (_pc.iceConnectionState === 'failed') {
-        globalState.call.status = 'failed';
-        globalState.call.error = 'Peer connection failed across NAT/firewall.';
-      }
-    };
-
-    // Perfect Negotiation: impolite or newly-arriving second peer initiates offer
-    _pc.onnegotiationneeded = async () => {
-      if (!_pc || !globalState.call.peerInhabitantId) return;
-      try {
-        _makingOffer = true;
-        await _pc.setLocalDescription();
-        await waitForIceGathering(_pc, 2500);
-        await api.sendCallSignal(room.id, {
-          sessionId: globalState.call.sessionId,
-          description: _pc.localDescription,
-        });
-      } catch (err) {
-        console.warn('[webrtc] negotiation error:', err);
-      } finally {
-        _makingOffer = false;
-      }
-    };
-
-    if (joinRes.peerInhabitantId && !globalState.call.polite) {
-      // Impolite peer triggers initial gathered offer
-      _makingOffer = true;
-      await _pc.setLocalDescription();
-      await waitForIceGathering(_pc, 2500);
-      await api.sendCallSignal(room.id, {
-        sessionId: globalState.call.sessionId,
-        description: _pc.localDescription,
-      });
-      _makingOffer = false;
-    }
-
-    // 5-second heartbeat (server enforces 20s staleness TTL)
-    _heartbeatTimer = setInterval(() => {
-      if (!globalState.call.roomId) return;
-      api
-        .heartbeatCall(globalState.call.roomId, {
-          audioEnabled: globalState.call.audioEnabled,
-          videoEnabled: globalState.call.videoEnabled,
-          screenSharing: globalState.call.screenSharing,
-        })
-        .catch(() => {});
-    }, 5000);
-
-    // Poll SDP signals every 900ms while in call
+    _heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_MS);
     _pollTimer = setInterval(() => {
       pollSignalsOnce().catch(() => {});
-    }, 900);
+    }, POLL_MS);
+    // Say straight away which of our streams is the camera, so peers can tell it from a later screen share
+    sendHeartbeat();
     await pollSignalsOnce();
   } catch (err) {
     await leaveActiveRoomCall();
-    globalState.call.error = err?.message || 'Could not start call.';
-    showError(globalState.call.error);
+    call.error = err?.message || 'Could not start call.';
+    showError(call.error);
   }
 }
+
+function selfInhabitantId() {
+  return globalState.activeHouse?.viewer?.id ?? null;
+}
+
+/** Builds the transport for one join. A rejoin builds a fresh one and keeps our camera and microphone. */
+function attachTransport(joinRes) {
+  call.sessionId = joinRes.session.id;
+  call.participantSessionId = joinRes.participantSessionId;
+  call.turnConfigured = joinRes.turnConfigured ?? null;
+  _signalCursor = joinRes.lastSignalSeq ?? 0;
+
+  const roomId = call.roomId;
+  _transport = new P2PCallTransport({
+    selfId: selfInhabitantId(),
+    selfSessionId: joinRes.participantSessionId,
+    iceServers: joinRes.iceServers,
+    localCameraStream: call.localStream,
+    sendSignal: (payload) => api.sendCallSignal(roomId, payload),
+    onPeerChange,
+    onPeerGone: (peerId) => {
+      delete call.peers[peerId];
+      updateOverallStatus();
+    },
+  });
+  if (call.localScreenStream) _transport.setLocalScreenStream(call.localScreenStream);
+
+  // We are in: leave 'joining' (which holds peer updates back) before the status is worked out from the peers
+  if (call.status === 'joining') call.status = 'ringing';
+  applyPeerMeta(joinRes.peers ?? []);
+  _transport.syncPeers(joinRes.peers ?? []);
+  updateOverallStatus();
+}
+
+// ---------------------------------------------------------------------------
+// What the server says about the room's call
+// ---------------------------------------------------------------------------
 
 async function pollSignalsOnce() {
-  const roomId = globalState.call.roomId;
-  if (!roomId || !_pc) return;
-  const state = await api.pollCallState(roomId, _signalCursor);
+  const roomId = call.roomId;
+  if (!roomId || !_transport || _polling || _rejoining) return;
+  _polling = true;
+  try {
+    const state = await api.pollCallState(roomId, _signalCursor);
+    if (!_transport || call.roomId !== roomId) return; // we left while this was in flight
 
-  if (!state.session || state.session.status === 'ended') {
-    await leaveActiveRoomCall();
-    return;
-  }
-
-  const prevPeer = globalState.call.peerInhabitantId;
-  globalState.call.polite = Boolean(state.polite);
-  globalState.call.peerInhabitantId = state.peerInhabitantId ?? null;
-
-  // If second peer just joined and we are the impolite side with no remote description yet, send offer
-  if (!prevPeer && state.peerInhabitantId && !globalState.call.polite && !_pc.remoteDescription) {
-    _makingOffer = true;
-    await _pc.setLocalDescription();
-    await waitForIceGathering(_pc, 2500);
-    await api.sendCallSignal(roomId, {
-      sessionId: globalState.call.sessionId,
-      description: _pc.localDescription,
-    });
-    _makingOffer = false;
-  }
-
-  for (const sig of state.signals || []) {
-    if (sig.seq > _signalCursor) _signalCursor = sig.seq;
-    if (!sig.description) continue;
-
-    const description = sig.description;
-    const offerCollision =
-      description.type === 'offer' && (_makingOffer || _pc.signalingState !== 'stable');
-
-    _ignoreOffer = !globalState.call.polite && offerCollision;
-    if (_ignoreOffer) continue;
-
-    await _pc.setRemoteDescription(description);
-    if (description.type === 'offer') {
-      await _pc.setLocalDescription();
-      await waitForIceGathering(_pc, 2500);
-      await api.sendCallSignal(roomId, {
-        sessionId: globalState.call.sessionId,
-        description: _pc.localDescription,
-      });
+    if (!state.session || state.session.status === 'ended') {
+      await leaveActiveRoomCall({ notifyServer: false });
+      return;
     }
+    if (state.joined === false) {
+      // Our seat lapsed (a sleeping laptop, a long network gap). Take a fresh one; the media is still ours.
+      await rejoinCall();
+      return;
+    }
+
+    call.turnConfigured = state.turnConfigured ?? call.turnConfigured;
+    applyPeerMeta(state.peers ?? []);
+    // Peers first, then their descriptions: a signal needs its connection to exist
+    _transport.syncPeers(state.peers ?? []);
+
+    for (const sig of state.signals ?? []) {
+      if (sig.seq > _signalCursor) _signalCursor = sig.seq;
+    }
+    await _transport?.handleSignals(state.signals ?? []);
+    updateOverallStatus();
+  } finally {
+    _polling = false;
   }
 }
 
+async function rejoinCall() {
+  if (_rejoining) return;
+  _rejoining = true;
+  try {
+    _transport?.close();
+    _transport = null;
+    call.peers = {};
+    const joinRes = await api.joinRoomCall(call.roomId, {
+      audioEnabled: call.audioEnabled,
+      videoEnabled: call.videoEnabled,
+    });
+    attachTransport(joinRes);
+    sendHeartbeat();
+  } catch (err) {
+    await leaveActiveRoomCall({ notifyServer: false });
+    call.error = err?.message || 'The call dropped.';
+    showError(call.error);
+  } finally {
+    _rejoining = false;
+  }
+}
+
+/** Mute, camera and screen-share flags for each peer, and the layout reacting to a share starting or stopping. */
+function applyPeerMeta(peers) {
+  const present = new Set(peers.map((p) => p.inhabitantId));
+  for (const id of Object.keys(call.peers)) {
+    if (!present.has(id)) delete call.peers[id];
+  }
+  for (const p of peers) {
+    const current = call.peers[p.inhabitantId] ?? { status: 'connecting', cameraStream: null, screenStream: null };
+    call.peers[p.inhabitantId] = {
+      ...current,
+      audioEnabled: p.audioEnabled,
+      videoEnabled: p.videoEnabled,
+      screenSharing: p.screenSharing,
+    };
+  }
+
+  syncShareLayout();
+}
+
+/**
+ * A share starting (theirs or ours) opens the presentation view; it stopping returns to the grid. Between
+ * those the viewer's own layout choice is left alone.
+ */
+function syncShareLayout() {
+  const sharing = call.screenSharing || Object.values(call.peers).some((p) => p.screenSharing);
+  if (sharing && !_someoneSharing) call.layout = 'presentation';
+  if (!sharing && _someoneSharing) call.layout = 'grid';
+  _someoneSharing = sharing;
+}
+
+function onPeerChange(peerId, patch) {
+  const current = call.peers[peerId] ?? {
+    status: 'connecting',
+    audioEnabled: true,
+    videoEnabled: true,
+    screenSharing: false,
+    cameraStream: null,
+    screenStream: null,
+  };
+  call.peers[peerId] = { ...current, ...patch };
+  updateOverallStatus();
+}
+
+/** One status for the call as a whole, from how each peer is doing. */
+function updateOverallStatus() {
+  if (call.status === 'idle' || call.status === 'joining') return;
+  const peers = Object.values(call.peers);
+  let status;
+  if (!peers.length) status = 'ringing';
+  else if (peers.some((p) => p.status === 'connected')) status = 'connected';
+  else if (peers.some((p) => p.status === 'reconnecting')) status = 'reconnecting';
+  else if (peers.every((p) => p.status === 'failed')) status = 'failed';
+  else status = 'connecting';
+
+  call.status = status;
+  if (status === 'failed') {
+    call.error = call.turnConfigured === false ? NO_RELAY_FAILURE : NAT_FAILURE;
+  } else if (call.error === NAT_FAILURE || call.error === NO_RELAY_FAILURE) {
+    call.error = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Heartbeat: keeps our seat, and tells everyone our mute / camera / screen state
+// ---------------------------------------------------------------------------
+
+function sendHeartbeat() {
+  if (!call.roomId) return;
+  api
+    .heartbeatCall(call.roomId, {
+      audioEnabled: call.audioEnabled,
+      videoEnabled: call.videoEnabled,
+      screenSharing: call.screenSharing,
+      cameraStreamId: call.localStream?.id ?? null,
+      screenStreamId: call.localScreenStream?.id ?? null,
+      participantSessionId: call.participantSessionId,
+    })
+    .then((res) => {
+      if (res?.stale && call.roomId) {
+        // Another tab of ours joined this call since; it holds the seat now
+        leaveActiveRoomCall({ notifyServer: false }).then(() =>
+          showError('You joined this call from another window, so this one stepped out.')
+        );
+      }
+    })
+    .catch(() => {});
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+// ---------------------------------------------------------------------------
+
 export function toggleCallAudio() {
-  const stream = globalState.call.localStream;
+  const stream = call.localStream;
   if (!stream) return;
-  const next = !globalState.call.audioEnabled;
+  const next = !call.audioEnabled;
   for (const track of stream.getAudioTracks()) track.enabled = next;
-  globalState.call.audioEnabled = next;
+  call.audioEnabled = next;
+  sendHeartbeat();
 }
 
 export function toggleCallVideo() {
-  const stream = globalState.call.localStream;
+  const stream = call.localStream;
   if (!stream) return;
-  const next = !globalState.call.videoEnabled;
+  const next = !call.videoEnabled;
   for (const track of stream.getVideoTracks()) track.enabled = next;
-  globalState.call.videoEnabled = next;
+  call.videoEnabled = next;
+  sendHeartbeat();
 }
 
-export async function toggleScreenShare() {
-  if (!_pc || !globalState.call.localStream) return;
-  const sender = _pc.getSenders().find((s) => s.track?.kind === 'video');
-  if (!sender) return;
-
-  if (!globalState.call.screenSharing) {
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
-    const screenTrack = displayStream.getVideoTracks()[0];
-    if (!screenTrack) return;
-    await sender.replaceTrack(screenTrack);
-    globalState.call.screenSharing = true;
-    screenTrack.onended = () => {
-      if (_cameraVideoTrack) sender.replaceTrack(_cameraVideoTrack).catch(() => {});
-      globalState.call.screenSharing = false;
-    };
-  } else if (_cameraVideoTrack) {
-    await sender.replaceTrack(_cameraVideoTrack);
-    globalState.call.screenSharing = false;
+/**
+ * Share (or stop sharing) the screen on its own stream, so the camera stays live beside it and a person who
+ * joined without a camera can still present. Pass `win` when the click came from the popped-out window: browsers
+ * only allow screen capture from the window the click happened in.
+ */
+export async function toggleScreenShare({ win = null } = {}) {
+  if (call.status === 'idle' || !_transport) return;
+  if (call.screenSharing) {
+    stopScreenShare();
+    return;
   }
+  const media = (win ?? window).navigator.mediaDevices;
+  const displayStream = await media.getDisplayMedia({ video: true, audio: false });
+  const screenTrack = displayStream.getVideoTracks()[0];
+  if (!screenTrack) return;
+
+  call.localScreenStream = displayStream;
+  call.screenSharing = true;
+  // The browser's own "stop sharing" bar ends the track
+  screenTrack.onended = () => stopScreenShare();
+  _transport.setLocalScreenStream(displayStream);
+  syncShareLayout();
+  sendHeartbeat(); // peers learn which incoming stream is the screen
 }
 
-export async function leaveActiveRoomCall() {
-  const roomId = globalState.call.roomId;
-  if (_pollTimer) {
-    clearInterval(_pollTimer);
-    _pollTimer = null;
-  }
-  if (_heartbeatTimer) {
-    clearInterval(_heartbeatTimer);
-    _heartbeatTimer = null;
-  }
-  if (_pc) {
-    try {
-      _pc.close();
-    } catch {
-      // ignore
-    }
-    _pc = null;
-  }
-  if (globalState.call.localStream) {
-    for (const t of globalState.call.localStream.getTracks()) {
+function stopScreenShare() {
+  const stream = call.localScreenStream;
+  if (stream) {
+    for (const t of stream.getTracks()) {
+      t.onended = null;
       try {
         t.stop();
       } catch {
-        // ignore
+        // already stopped
       }
     }
   }
-  _cameraVideoTrack = null;
-  globalState.call.status = 'idle';
-  globalState.call.roomId = null;
-  globalState.call.sessionId = null;
-  globalState.call.localStream = null;
-  globalState.call.remoteStream = null;
-  globalState.call.peerInhabitantId = null;
-  globalState.call.screenSharing = false;
+  call.localScreenStream = null;
+  call.screenSharing = false;
+  _transport?.setLocalScreenStream(null);
+  syncShareLayout();
+  sendHeartbeat();
+}
 
-  if (roomId) {
-    await api.leaveRoomCall(roomId).catch(() => {});
+// ---------------------------------------------------------------------------
+// Leave
+// ---------------------------------------------------------------------------
+
+export async function leaveActiveRoomCall({ notifyServer = true } = {}) {
+  const roomId = call.roomId;
+  const participantSessionId = call.participantSessionId;
+
+  clearInterval(_pollTimer);
+  clearInterval(_heartbeatTimer);
+  _pollTimer = null;
+  _heartbeatTimer = null;
+
+  _transport?.close();
+  _transport = null;
+
+  for (const stream of [call.localStream, call.localScreenStream]) {
+    if (!stream) continue;
+    for (const t of stream.getTracks()) {
+      t.onended = null;
+      try {
+        t.stop();
+      } catch {
+        // already stopped
+      }
+    }
+  }
+  closeCallPopout();
+
+  call.status = 'idle';
+  call.roomId = null;
+  call.sessionId = null;
+  call.participantSessionId = null;
+  call.localStream = null;
+  call.localScreenStream = null;
+  call.peers = {};
+  call.screenSharing = false;
+  call.turnConfigured = null;
+  call.startedAt = null;
+  call.viewMode = 'theater';
+  call.layout = 'grid';
+  call.chatOpen = false;
+  call.popupBlocked = false;
+  _someoneSharing = false;
+  _polling = false;
+
+  if (roomId && notifyServer) {
+    await api.leaveRoomCall(roomId, participantSessionId).catch(() => {});
   }
 }
 
 if (typeof document !== 'undefined') {
+  // Closing the tab: free the seat, naming our join so a refreshed replacement is not kicked out by this late beacon
   window.addEventListener('pagehide', () => {
-    if (globalState.call.roomId && navigator.sendBeacon) {
-      navigator.sendBeacon(`/api/rooms/${encodeURIComponent(globalState.call.roomId)}/call/leave`);
+    if (call.roomId && navigator.sendBeacon) {
+      const psid = call.participantSessionId ? `?psid=${encodeURIComponent(call.participantSessionId)}` : '';
+      navigator.sendBeacon(`/api/rooms/${encodeURIComponent(call.roomId)}/call/leave${psid}`);
     }
   });
 }

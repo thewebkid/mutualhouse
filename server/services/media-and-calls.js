@@ -3,6 +3,7 @@ import path from 'node:path';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { inferAttachmentKind } from '../../shared/models/turn.js';
+import { MAX_CALL_PARTICIPANTS } from '../../shared/models/call-session.js';
 import { hmacSha256Hex, randomId } from './crypto.js';
 import { emitRoomWake } from './wake-bus.js';
 
@@ -295,8 +296,15 @@ export function mapAttachmentRow(row, signedUrl = null) {
 }
 
 // =============================================================================
-// 2-OCCUPANT BROWSER-NATIVE ROOM CALLS (`RTCPeerConnection` + Cloudflare TURN)
+// BROWSER-NATIVE ROOM CALLS (up to 3 humans, `RTCPeerConnection` mesh + Cloudflare TURN)
 // =============================================================================
+
+const SIGNAL_RING = 80; // 3 peers means 3 pairs; keep room so an unread offer is never evicted
+
+/** True when Cloudflare TURN credentials are present, so a failed call can say why plainly. */
+export function isTurnConfigured() {
+  return Boolean(process.env.CF_TURN_TOKEN_ID && process.env.CF_TURN_API_TOKEN);
+}
 
 export async function mintTurnIceServers() {
   const tokenId = process.env.CF_TURN_TOKEN_ID;
@@ -334,11 +342,59 @@ export async function mintTurnIceServers() {
   }
 }
 
+/** True when the minted ICE servers include an actual relay, not just STUN. */
+function hasTurnRelay(iceServers = []) {
+  return iceServers.some((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(u)));
+}
+
 function pruneStaleCallParticipants(participants = [], nowMs = Date.now()) {
   return participants.filter((p) => {
     const beat = new Date(p.lastHeartbeatAt || p.joinedAt || 0).getTime();
     return nowMs - beat <= CALL_TTL_MS;
   });
+}
+
+function nextCallStatus(count) {
+  if (count <= 0) return 'ended';
+  return count >= 2 ? 'active' : 'ringing';
+}
+
+/** Who this inhabitant must negotiate with, in a stable order (so `polite` is the same on both ends). */
+function peersFor(participants, selfId) {
+  return participants
+    .filter((p) => p.inhabitantId !== selfId)
+    .sort((a, b) => String(a.inhabitantId).localeCompare(String(b.inhabitantId)))
+    .map((p) => ({
+      inhabitantId: p.inhabitantId,
+      participantSessionId: p.participantSessionId ?? null,
+      audioEnabled: p.audioEnabled !== false,
+      videoEnabled: p.videoEnabled !== false,
+      screenSharing: Boolean(p.screenSharing),
+      cameraStreamId: p.cameraStreamId ?? null,
+      screenStreamId: p.screenStreamId ?? null,
+      polite: String(selfId) > String(p.inhabitantId),
+    }));
+}
+
+/** Backwards-compatible view of the first peer, for callers that predate the 3-person mesh. */
+function firstPeerView(peers) {
+  const first = peers[0] ?? null;
+  return { peerInhabitantId: first?.inhabitantId ?? null, polite: first?.polite ?? false };
+}
+
+async function insertCallUpdatedEvent(tx, { houseId, roomId, actorId, session }) {
+  await tx.query(
+    `INSERT INTO room_events (id, house_id, room_id, actor_inhabitant_id, command_id, type, payload)
+     VALUES ($1,$2,$3,$4,$5,'call.updated',$6::jsonb)`,
+    [
+      randomId('ev'),
+      houseId,
+      roomId,
+      actorId,
+      randomId('cmd'),
+      JSON.stringify({ callSession: session ? mapCallRow(session) : null }),
+    ]
+  );
 }
 
 export async function joinRoomCallInDb(
@@ -350,6 +406,21 @@ export async function joinRoomCallInDb(
   }
 
   const nowIso = new Date().toISOString();
+  // A fresh id on EVERY join. A peer that stayed in the call sees it change and rebuilds its
+  // connection to us, so a refresh or one-sided rejoin recovers instead of deadlocking.
+  const participantSessionId = randomId('cjoin');
+  const seat = {
+    inhabitantId: actor.id,
+    participantSessionId,
+    joinedAt: nowIso,
+    lastHeartbeatAt: nowIso,
+    audioEnabled: Boolean(audioEnabled),
+    videoEnabled: Boolean(videoEnabled),
+    screenSharing: false,
+    cameraStreamId: null,
+    screenStreamId: null,
+  };
+
   const result = await db.transaction(async (tx) => {
     const { rows } = await tx.query(
       `SELECT * FROM room_call_sessions
@@ -362,80 +433,58 @@ export async function joinRoomCallInDb(
     if (session) {
       const fresh = pruneStaleCallParticipants(session.participants);
       const others = fresh.filter((p) => p.inhabitantId !== actor.id);
-      if (others.length >= 2) {
-        throw new Error('This room already has 2 active call occupants.');
+      // `others` excludes us, so with three already there a fourth would make four
+      if (others.length >= MAX_CALL_PARTICIPANTS) {
+        throw new Error(`This room already has ${MAX_CALL_PARTICIPANTS} active call occupants.`);
       }
-      const updatedParticipants = [
-        ...others,
-        {
-          inhabitantId: actor.id,
-          joinedAt: nowIso,
-          lastHeartbeatAt: nowIso,
-          audioEnabled: Boolean(audioEnabled),
-          videoEnabled: Boolean(videoEnabled),
-          screenSharing: false,
-        },
-      ];
-      const nextStatus = updatedParticipants.length >= 2 ? 'active' : 'ringing';
+      const updatedParticipants = [...others, seat];
       const { rows: saved } = await tx.query(
         `UPDATE room_call_sessions
          SET participants = $1::jsonb, status = $2
          WHERE id = $3
          RETURNING *`,
-        [JSON.stringify(updatedParticipants), nextStatus, session.id]
+        [JSON.stringify(updatedParticipants), nextCallStatus(updatedParticipants.length), session.id]
       );
       session = saved[0];
     } else {
-      const participants = [
-        {
-          inhabitantId: actor.id,
-          joinedAt: nowIso,
-          lastHeartbeatAt: nowIso,
-          audioEnabled: Boolean(audioEnabled),
-          videoEnabled: Boolean(videoEnabled),
-          screenSharing: false,
-        },
-      ];
       const { rows: created } = await tx.query(
         `INSERT INTO room_call_sessions (id, house_id, room_id, status, participants, signals)
          VALUES ($1,$2,$3,'ringing',$4::jsonb,'[]'::jsonb)
          RETURNING *`,
-        [randomId('call'), houseId, roomId, JSON.stringify(participants)]
+        [randomId('call'), houseId, roomId, JSON.stringify([seat])]
       );
       session = created[0];
     }
 
-    await tx.query(
-      `INSERT INTO room_events (id, house_id, room_id, actor_inhabitant_id, command_id, type, payload)
-       VALUES ($1,$2,$3,$4,$5,'call.updated',$6::jsonb)`,
-      [
-        randomId('ev'),
-        houseId,
-        roomId,
-        actor.id,
-        randomId('cmd'),
-        JSON.stringify({ callSession: mapCallRow(session) }),
-      ]
-    );
+    await insertCallUpdatedEvent(tx, { houseId, roomId, actorId: actor.id, session });
     return session;
   });
 
   emitRoomWake(roomId);
   const iceServers = await mintTurnIceServers();
-  const peer = (result.participants || []).find((p) => p.inhabitantId !== actor.id) ?? null;
-  const polite = peer ? String(actor.id) > String(peer.inhabitantId) : false;
+  const peers = peersFor(result.participants || [], actor.id);
   const signals = Array.isArray(result.signals) ? result.signals : [];
 
   return {
     session: mapCallRow(result),
     iceServers,
-    polite,
-    peerInhabitantId: peer?.inhabitantId ?? null,
+    turnConfigured: hasTurnRelay(iceServers),
+    participantSessionId,
+    peers,
+    ...firstPeerView(peers),
     lastSignalSeq: signals.length ? signals[signals.length - 1].seq : 0,
   };
 }
 
-export async function appendCallSignalInDb(db, { roomId, actor, description }) {
+/**
+ * Stores one SDP description for one specific peer. `fromParticipantSessionId` must match the
+ * sender's current seat, so a stale tab (an old join) can never talk over its replacement.
+ */
+export async function appendCallSignalInDb(
+  db,
+  { roomId, actor, description, toInhabitantId = null, fromParticipantSessionId = null, toParticipantSessionId = null }
+) {
+  if (!description) throw new Error('A call signal needs a session description.');
   return db.transaction(async (tx) => {
     const { rows } = await tx.query(
       `SELECT * FROM room_call_sessions WHERE room_id = $1 AND status IN ('ringing', 'active') LIMIT 1`,
@@ -443,65 +492,110 @@ export async function appendCallSignalInDb(db, { roomId, actor, description }) {
     );
     const session = rows[0];
     if (!session) throw new Error('No active call session in this room.');
+
+    const self = (session.participants || []).find((p) => p.inhabitantId === actor.id);
+    if (!self) throw new Error('You are not in this call.');
+    if (fromParticipantSessionId && self.participantSessionId !== fromParticipantSessionId) {
+      return { stale: true, seq: null };
+    }
+
+    // With exactly one other person the destination is obvious; with two it must be named
+    const others = (session.participants || []).filter((p) => p.inhabitantId !== actor.id);
+    let target = toInhabitantId;
+    if (!target && others.length === 1) target = others[0].inhabitantId;
+    if (!target) throw new Error('Say which participant this signal is for.');
+    if (!others.some((p) => p.inhabitantId === target)) return { stale: true, seq: null };
+
     const signals = Array.isArray(session.signals) ? [...session.signals] : [];
     const nextSeq = (signals[signals.length - 1]?.seq ?? 0) + 1;
     signals.push({
       seq: nextSeq,
       fromInhabitantId: actor.id,
+      fromParticipantSessionId: self.participantSessionId ?? null,
+      toInhabitantId: target,
+      toParticipantSessionId: toParticipantSessionId ?? null,
       description,
       createdAt: new Date().toISOString(),
     });
     await tx.query(`UPDATE room_call_sessions SET signals = $1::jsonb WHERE id = $2`, [
-      JSON.stringify(signals.slice(-30)),
+      JSON.stringify(signals.slice(-SIGNAL_RING)),
       session.id,
     ]);
-    return { seq: nextSeq };
+    return { seq: nextSeq, stale: false };
   });
 }
 
 export async function pollCallStateInDb(db, { roomId, actor, afterSignalSeq = 0 }) {
+  const empty = { session: null, signals: [], peers: [], polite: false, peerInhabitantId: null, joined: false, turnConfigured: isTurnConfigured() };
   const { rows } = await db.query(
     `SELECT * FROM room_call_sessions WHERE room_id = $1 AND status IN ('ringing', 'active') LIMIT 1`,
     [roomId]
   );
   const session = rows[0];
-  if (!session) {
-    return { session: null, signals: [], polite: false, peerInhabitantId: null };
-  }
+  if (!session) return empty;
 
   const fresh = pruneStaleCallParticipants(session.participants);
   if (fresh.length === 0) {
-    await db.query(
-      `UPDATE room_call_sessions SET status = 'ended', participants = '[]'::jsonb, ended_at = NOW() WHERE id = $1`,
-      [session.id]
-    );
-    return { session: null, signals: [], polite: false, peerInhabitantId: null };
+    await db.transaction(async (tx) => {
+      await tx.query(
+        `UPDATE room_call_sessions SET status = 'ended', participants = '[]'::jsonb, ended_at = NOW() WHERE id = $1`,
+        [session.id]
+      );
+      await insertCallUpdatedEvent(tx, { houseId: session.house_id, roomId, actorId: actor.id, session: null });
+    });
+    emitRoomWake(roomId);
+    return empty;
   }
   if (fresh.length !== session.participants.length) {
-    await db.query(`UPDATE room_call_sessions SET participants = $1::jsonb WHERE id = $2`, [
-      JSON.stringify(fresh),
-      session.id,
-    ]);
-    session.participants = fresh;
+    // Someone's heartbeat lapsed (closed laptop, lost signal): free the seat and tell every browser
+    const updated = await db.transaction(async (tx) => {
+      const { rows: saved } = await tx.query(
+        `UPDATE room_call_sessions SET participants = $1::jsonb, status = $2 WHERE id = $3 RETURNING *`,
+        [JSON.stringify(fresh), nextCallStatus(fresh.length), session.id]
+      );
+      await insertCallUpdatedEvent(tx, { houseId: session.house_id, roomId, actorId: actor.id, session: saved[0] });
+      return saved[0];
+    });
+    session.participants = updated.participants;
+    session.status = updated.status;
+    emitRoomWake(roomId);
   }
 
-  const peer = fresh.find((p) => p.inhabitantId !== actor.id) ?? null;
-  const polite = peer ? String(actor.id) > String(peer.inhabitantId) : false;
+  const self = fresh.find((p) => p.inhabitantId === actor.id) ?? null;
+  const peers = peersFor(fresh, actor.id);
+  const after = Number(afterSignalSeq) || 0;
+  // Only what was written for this participant, and only for the join it was written to
   const signals = (session.signals || []).filter(
-    (s) => s.seq > Number(afterSignalSeq) && s.fromInhabitantId !== actor.id
+    (s) =>
+      s.seq > after &&
+      s.fromInhabitantId !== actor.id &&
+      (!s.toInhabitantId || s.toInhabitantId === actor.id) &&
+      (!s.toParticipantSessionId || !self?.participantSessionId || s.toParticipantSessionId === self.participantSessionId)
   );
 
   return {
     session: mapCallRow(session),
-    polite,
-    peerInhabitantId: peer?.inhabitantId ?? null,
+    joined: Boolean(self),
+    participantSessionId: self?.participantSessionId ?? null,
+    peers,
+    ...firstPeerView(peers),
+    turnConfigured: isTurnConfigured(),
     signals,
   };
 }
 
 export async function heartbeatRoomCallInDb(
   db,
-  { roomId, actor, audioEnabled = true, videoEnabled = true, screenSharing = false }
+  {
+    roomId,
+    actor,
+    audioEnabled = true,
+    videoEnabled = true,
+    screenSharing = false,
+    cameraStreamId = null,
+    screenStreamId = null,
+    participantSessionId = null,
+  }
 ) {
   const { rows } = await db.query(
     `SELECT * FROM room_call_sessions WHERE room_id = $1 AND status IN ('ringing', 'active') LIMIT 1`,
@@ -509,25 +603,49 @@ export async function heartbeatRoomCallInDb(
   );
   const session = rows[0];
   if (!session) return { ok: false };
+
+  const current = (session.participants || []).find((p) => p.inhabitantId === actor.id);
+  if (!current) return { ok: false, joined: false };
+  // An older tab from a previous join must not keep a newer seat alive or flip its mute state
+  if (participantSessionId && current.participantSessionId !== participantSessionId) {
+    return { ok: false, stale: true };
+  }
+
+  const next = {
+    audioEnabled: Boolean(audioEnabled),
+    videoEnabled: Boolean(videoEnabled),
+    screenSharing: Boolean(screenSharing),
+    cameraStreamId: cameraStreamId ?? null,
+    screenStreamId: screenSharing ? screenStreamId ?? null : null,
+  };
+  const before = {
+    audioEnabled: current.audioEnabled !== false,
+    videoEnabled: current.videoEnabled !== false,
+    screenSharing: Boolean(current.screenSharing),
+    cameraStreamId: current.cameraStreamId ?? null,
+    screenStreamId: current.screenStreamId ?? null,
+  };
+  const changed = Object.keys(next).some((k) => before[k] !== next[k]);
+
   const fresh = pruneStaleCallParticipants(session.participants).map((p) =>
-    p.inhabitantId === actor.id
-      ? {
-          ...p,
-          lastHeartbeatAt: new Date().toISOString(),
-          audioEnabled: Boolean(audioEnabled),
-          videoEnabled: Boolean(videoEnabled),
-          screenSharing: Boolean(screenSharing),
-        }
-      : p
+    p.inhabitantId === actor.id ? { ...p, ...next, lastHeartbeatAt: new Date().toISOString() } : p
   );
-  await db.query(`UPDATE room_call_sessions SET participants = $1::jsonb WHERE id = $2`, [
-    JSON.stringify(fresh),
-    session.id,
-  ]);
+
+  await db.transaction(async (tx) => {
+    const { rows: saved } = await tx.query(
+      `UPDATE room_call_sessions SET participants = $1::jsonb, status = $2 WHERE id = $3 RETURNING *`,
+      [JSON.stringify(fresh), nextCallStatus(fresh.length), session.id]
+    );
+    // Mute, camera and screen-share flips (and a lapsed seat) are announced; a plain beat is not
+    if (changed || fresh.length !== session.participants.length) {
+      await insertCallUpdatedEvent(tx, { houseId: session.house_id, roomId, actorId: actor.id, session: saved[0] });
+    }
+  });
+  if (changed) emitRoomWake(roomId);
   return { ok: true };
 }
 
-export async function leaveRoomCallInDb(db, { houseId, roomId, actor }) {
+export async function leaveRoomCallInDb(db, { houseId, roomId, actor, participantSessionId = null }) {
   const updated = await db.transaction(async (tx) => {
     const { rows } = await tx.query(
       `SELECT * FROM room_call_sessions WHERE room_id = $1 AND status IN ('ringing', 'active') LIMIT 1`,
@@ -535,10 +653,17 @@ export async function leaveRoomCallInDb(db, { houseId, roomId, actor }) {
     );
     const session = rows[0];
     if (!session) return null;
+
+    // A late "leave" from a refreshed tab (sendBeacon) must not remove the seat its replacement just took
+    const current = (session.participants || []).find((p) => p.inhabitantId === actor.id);
+    if (participantSessionId && current && current.participantSessionId !== participantSessionId) {
+      return { stale: true, row: session };
+    }
+
     const remaining = pruneStaleCallParticipants(session.participants).filter(
       (p) => p.inhabitantId !== actor.id
     );
-    const nextStatus = remaining.length === 0 ? 'ended' : 'ringing';
+    const nextStatus = nextCallStatus(remaining.length);
     const { rows: saved } = await tx.query(
       `UPDATE room_call_sessions
        SET participants = $1::jsonb,
@@ -548,22 +673,17 @@ export async function leaveRoomCallInDb(db, { houseId, roomId, actor }) {
        RETURNING *`,
       [JSON.stringify(remaining), nextStatus, session.id]
     );
-    await tx.query(
-      `INSERT INTO room_events (id, house_id, room_id, actor_inhabitant_id, command_id, type, payload)
-       VALUES ($1,$2,$3,$4,$5,'call.updated',$6::jsonb)`,
-      [
-        randomId('ev'),
-        houseId,
-        roomId,
-        actor.id,
-        randomId('cmd'),
-        JSON.stringify({ callSession: nextStatus === 'ended' ? null : mapCallRow(saved[0]) }),
-      ]
-    );
-    return saved[0];
+    await insertCallUpdatedEvent(tx, {
+      houseId,
+      roomId,
+      actorId: actor.id,
+      session: nextStatus === 'ended' ? null : saved[0],
+    });
+    return { stale: false, row: saved[0] };
   });
+  if (updated?.stale) return { session: mapCallRow(updated.row), stale: true };
   emitRoomWake(roomId);
-  return { session: updated ? mapCallRow(updated) : null };
+  return { session: updated && updated.row.status !== 'ended' ? mapCallRow(updated.row) : null };
 }
 
 export function mapCallRow(row) {

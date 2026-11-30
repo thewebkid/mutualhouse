@@ -8,6 +8,7 @@ import AppIcon from '../components/AppIcon.vue';
 import HouseRail from '../components/HouseRail.vue';
 import RoomHeader from '../components/RoomHeader.vue';
 import CallStage from '../components/CallStage.vue';
+import CallBar from '../components/CallBar.vue';
 import SealControls from '../components/SealControls.vue';
 import RoomTimeline from '../components/RoomTimeline.vue';
 import TurnComposer from '../components/TurnComposer.vue';
@@ -126,6 +127,9 @@ function openQuickMemory() {
     </aside>
 
     <main class="stage">
+      <!-- The way into, or back to, a call: shown above every room and House page -->
+      <CallBar v-if="house" :house="house" :room="room" />
+
       <div v-if="!house" class="loading-veil">
         <div v-if="globalState.loadingHouse || !globalState.errorBanner">
           <p class="serif-line">Opening the house…</p>
@@ -140,7 +144,6 @@ function openQuickMemory() {
         <template v-if="room">
           <RoomHeader :house="house" :room="room" />
           <div class="stage-bands">
-            <CallStage :house="house" :room="room" />
             <SealControls :house="house" :room="room" />
           </div>
           <RoomTimeline :house="house" :room="room" />
@@ -165,5 +168,8 @@ function openQuickMemory() {
     <aside class="drawer" aria-label="Inspector">
       <ReceiptDrawer v-if="house" :house="house" :room="room" />
     </aside>
+
+    <!-- The Call Theater: a full-viewport overlay (or its own window) while you are in a call -->
+    <CallStage v-if="house" :house="house" />
   </div>
 </template>

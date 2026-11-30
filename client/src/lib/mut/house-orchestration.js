@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import {
   House,
   Room,
+  CallSession,
   Inhabitant,
   MemoryEpisode,
   LivingSummary,
@@ -293,7 +294,8 @@ export function applyRoomEvents(room, events = []) {
         break;
       }
       case 'call.updated': {
-        room.callSession = p.callSession ? room.callSession?.constructor.create(p.callSession, room) ?? p.callSession : null;
+        // Always a real CallSession (it carries `isActive`, `isFull`, ...), even when the room had no call before
+        room.callSession = p.callSession ? CallSession.create(p.callSession, room) : null;
         break;
       }
       default:
