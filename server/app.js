@@ -1818,14 +1818,21 @@ export function createServerApp() {
     const auth = await requireRoomViewer(c, db, roomId);
     if (auth.error) return auth.error;
 
-    const body = await c.req.json();
-    return c.json(
-      await appendCallSignalInDb(db, {
-        roomId,
-        actor: auth.ctx.viewer,
-        description: body.description,
-      })
-    );
+    const body = await c.req.json().catch(() => ({}));
+    try {
+      return c.json(
+        await appendCallSignalInDb(db, {
+          roomId,
+          actor: auth.ctx.viewer,
+          description: body.description,
+          toInhabitantId: body.toInhabitantId ?? null,
+          fromParticipantSessionId: body.fromParticipantSessionId ?? null,
+          toParticipantSessionId: body.toParticipantSessionId ?? null,
+        })
+      );
+    } catch (err) {
+      return c.json({ error: err.message }, 400);
+    }
   });
 
   app.get('/api/rooms/:roomId/call/state', async (c) => {
@@ -1855,7 +1862,12 @@ export function createServerApp() {
       await heartbeatRoomCallInDb(db, {
         roomId,
         actor: auth.ctx.viewer,
-        ...body,
+        audioEnabled: body.audioEnabled !== false,
+        videoEnabled: body.videoEnabled !== false,
+        screenSharing: Boolean(body.screenSharing),
+        cameraStreamId: typeof body.cameraStreamId === 'string' ? body.cameraStreamId.slice(0, 128) : null,
+        screenStreamId: typeof body.screenStreamId === 'string' ? body.screenStreamId.slice(0, 128) : null,
+        participantSessionId: typeof body.participantSessionId === 'string' ? body.participantSessionId : null,
       })
     );
   });
@@ -1866,11 +1878,14 @@ export function createServerApp() {
     const auth = await requireRoomViewer(c, db, roomId);
     if (auth.error) return auth.error;
 
+    // `sendBeacon` cannot set a JSON body, so the join id may arrive in the query string
+    const body = await c.req.json().catch(() => ({}));
     return c.json(
       await leaveRoomCallInDb(db, {
         houseId: auth.ctx.fullHouse.id,
         roomId,
         actor: auth.ctx.viewer,
+        participantSessionId: body.participantSessionId ?? c.req.query('psid') ?? null,
       })
     );
   });

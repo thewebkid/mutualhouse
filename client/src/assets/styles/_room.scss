@@ -1,3 +1,4 @@
+@use 'tokens' as *;
 @use 'media' as *;
 
 // ===========================================================================
@@ -820,39 +821,188 @@ li.rail-item {
 }
 
 // ===========================================================================
-// Call stage
+// Call strip: the way into a call, or back to one
 // ===========================================================================
 
-.call-stage {
-  background: var(--surface);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-
-.call-bar {
+.call-strip {
+  @include hearth;
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-}
+  padding: var(--space-2) var(--space-4);
+  background: var(--hearth-bg);
+  border-bottom: 1px solid var(--hearth-border);
 
-.call-tiles {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: var(--space-2);
-  padding: 0 var(--space-3) var(--space-2);
+  .label {
+    min-width: 0;
+  }
 
   @include phone {
-    grid-template-columns: minmax(0, 1fr);
+    padding-inline: var(--space-3);
+  }
+}
+
+// ===========================================================================
+// Call Theater: the whole show while you are in a call
+// A full-viewport overlay, or the same markup teleported into its own window
+// ===========================================================================
+
+.call-theater {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  background: var(--hearth-bg);
+  outline: none;
+
+  // In its own window the theater is the whole page, with nothing to stack above
+  &.is-popout {
+    z-index: auto;
+  }
+}
+
+// The call is the dark hallway. The chat drawer is not: it is the same pale reading room as the rest of the house.
+.call-top,
+.call-canvas,
+.call-dock,
+.call-caption,
+.call-hint {
+  @include hearth;
+}
+
+.call-top {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.call-top-title {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+
+  strong {
+    overflow: hidden;
+    font-family: var(--font-display);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    color: var(--text-heading);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.call-top-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.call-layout {
+  display: flex;
+  gap: 2px;
+  margin-right: var(--space-1);
+  padding-right: var(--space-2);
+  border-right: 1px solid var(--border);
+
+  @include phone {
+    display: none;
+  }
+}
+
+.call-chat-toggle {
+  position: relative;
+}
+
+// A quiet dot, not a counter
+.call-unread {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  background: var(--primary);
+  border-radius: 50%;
+}
+
+.call-hint {
+  flex: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+
+  .quiet-btn {
+    margin-left: var(--space-2);
+  }
+
+  &--error {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+}
+
+.call-main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.call-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow-y: auto;
+}
+
+// Everyone side by side
+.call-tiles {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  align-content: center;
+  min-height: 0;
+
+  &[data-count='2'],
+  &[data-count='4'] {
+    @include tablet-up {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  &[data-count='3'] {
+    @include tablet {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    @include desktop {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
 }
 
 .call-tile {
   position: relative;
+  justify-self: center;
+  width: min(100%, calc((100dvh - 13rem) * 16 / 9));
   aspect-ratio: 16 / 9;
-  background: #0f1511;
+  background: var(--surface-sunken);
   border-radius: var(--radius);
   overflow: hidden;
 
@@ -863,21 +1013,18 @@ li.rail-item {
     object-fit: cover;
   }
 
-  @include phone {
-    &.is-local {
-      position: absolute;
-      right: var(--space-4);
-      top: var(--space-4);
-      width: 32%;
-      z-index: 2;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4);
-    }
+  // Faces are mirrored for the person looking at themselves; a shared screen never loses its edges
+  &.is-mirrored video {
+    transform: scaleX(-1);
   }
-}
 
-.call-tiles:has(.is-local) {
-  @include phone {
-    position: relative;
+  &.is-contain video {
+    object-fit: contain;
+  }
+
+  &.is-sharing {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 }
 
@@ -885,40 +1032,145 @@ li.rail-item {
   position: absolute;
   left: var(--space-2);
   bottom: var(--space-2);
-  padding: 0.1rem 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  padding: 0.1rem 0.55rem;
   font-size: 0.75rem;
-  color: #f4f7f0;
-  background: rgba(10, 16, 12, 0.6);
+  color: var(--text-heading);
+  background: rgba(0, 0, 0, 0.55);
   border-radius: var(--radius-pill);
+
+  svg {
+    width: 0.95rem;
+    height: 0.95rem;
+    color: var(--danger);
+  }
 }
 
 .call-tile-empty {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
   padding: var(--space-3);
   font-size: 0.875rem;
   text-align: center;
-  color: #a3b0a6;
+  color: var(--text-muted);
 }
 
-.call-controls {
+// A shared screen takes the stage; everyone's faces move to a strip beneath it
+.call-canvas.is-presenting {
+  overflow-y: hidden;
+
+  .call-presentation {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+
+    .call-tile {
+      flex: 1;
+      width: 100%;
+      height: 100%;
+      aspect-ratio: auto;
+    }
+  }
+
+  .call-tiles {
+    display: flex;
+    flex: none;
+    gap: var(--space-2);
+    justify-content: center;
+    height: 8.5rem;
+    overflow-x: auto;
+
+    @include phone {
+      height: 6rem;
+    }
+
+    .call-tile {
+      flex: none;
+      width: auto;
+      height: 100%;
+      aspect-ratio: 16 / 9;
+    }
+  }
+}
+
+.call-presentation-card {
   display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--text-muted);
+  background: var(--surface-sunken);
+  border: 1.5px dashed var(--border);
+  border-radius: var(--radius-lg);
+
+  svg {
+    width: 2rem;
+    height: 2rem;
+  }
+
+  p {
+    margin: 0;
+  }
+}
+
+// Room chat beside the call: the same turns and composer as the room
+.call-chat {
+  flex: none;
+  width: min(26rem, 38vw);
+  border-left: 1px solid var(--border);
+
+  @include phone {
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    width: auto;
+    border-left: 0;
+  }
+}
+
+.call-chat-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+
+  strong {
+    font-family: var(--font-display);
+    font-weight: 650;
+  }
+}
+
+.call-dock {
+  display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3) var(--space-3);
+  padding: var(--space-3);
+  border-top: 1px solid var(--border);
 }
 
 .call-caption {
+  flex: none;
   margin: 0;
-  padding: var(--space-2) var(--space-3);
+  padding: 0 var(--space-3) calc(var(--space-2) + var(--safe-bottom));
   font-size: 0.8125rem;
-  color: var(--text-muted);
   text-align: center;
-  border-top: 1px solid var(--border-light);
+  color: var(--text-muted);
 }
 
 // ===========================================================================

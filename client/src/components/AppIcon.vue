@@ -44,6 +44,12 @@ const PATHS = {
   scroll: 'M8 4h11v13a3 3 0 0 1-3 3H6a2 2 0 0 1-2-2v-2h11v2a2 2 0 0 0 2 2M8 4a2 2 0 0 0-2 2v10M11 8h5M11 12h5',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   pulse: 'M12 12h.01',
+  chat: 'M4 5h16v11H9l-5 4zM8 9.5h8M8 12.5h5',
+  fullscreen: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  minimize: 'M6 18h12',
+  dock: 'M4 4h16v16H4zM9 9l6 6M15 9v6H9',
+  'layout-grid': 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  'layout-stage': 'M3 4h18v10H3zM5 17h4v3H5zM10 17h4v3h-4zM15 17h4v3h-4z',
   help: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.4 9.2a2.7 2.7 0 0 1 5.3.7c0 1.8-2.7 2.3-2.7 4.1M12 17.4h.01',
 };
 
