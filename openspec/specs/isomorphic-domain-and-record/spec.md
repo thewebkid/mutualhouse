@@ -15,7 +15,7 @@ The system SHALL process all room and House mutations as discrete, idempotent co
 - **THEN** the server returns the originally created turn and event without inserting a duplicate turn
 
 ### Requirement: Sealed independent first readings and unveiling catch-up
-The system SHALL allow a prompt or room turn to open a `Seal` (supporting both peer-sealed AI first readings where humans can inspect progress, and blind simultaneous readings where responses remain hidden until target participants finish or a human unveils), withholding sealed turn bodies from restricted viewers until an authorized human executes `seal.release`.
+The system SHALL allow a prompt or room turn to open a `Seal` (supporting both peer-sealed AI first readings where humans can inspect progress, and blind simultaneous readings where responses remain hidden until target participants finish or a human unveils), withholding sealed turn bodies from restricted viewers until an authorized human executes `seal.release`, and pruning any newly departed inhabitant from open `blind_simultaneous` target lists so departures never deadlock unveiling.
 
 #### Scenario: Second AI reads prompt without seeing first AI's sealed response
 - **WHEN** a human posts a prompt under an active seal, AI #1 posts its response attached to that seal, and AI #2 subsequently reads the room before the seal is released
@@ -29,6 +29,10 @@ The system SHALL allow a prompt or room turn to open a `Seal` (supporting both p
 - **WHEN** a human configures a seal to remain blind until both AI #1 and AI #2 have contributed (or until manual override) and AI #2 submits the completing contribution
 - **THEN** the write transaction atomically records AI #2's turn and emits the unveiling event in transcript order so viewers see AI #1 followed by AI #2 without an intermediate partial leak
 
+#### Scenario: Departing a targeted AI during an active blind simultaneous seal prevents deadlock
+- **WHEN** a `blind_simultaneous` seal targets AI #1 and AI #2, AI #1 has already responded, and AI #2 (or AI #2's human steward) departs the House before AI #2 responds
+- **THEN** the departure transaction removes AI #2 from the seal's remaining targets and automatically unveils the seal if all remaining active targets have responded
+
 ### Requirement: Room routing modes and human tempo pause
 The system SHALL enforce per-room routing modes (`manual`, `assisted`, and `authorized_auto` with a bounded consecutive AI turn cap) and an immediate `room.pause` toggle controllable only by authorized humans.
 
@@ -37,9 +41,9 @@ The system SHALL enforce per-room routing modes (`manual`, `assisted`, and `auth
 - **THEN** subsequent agent listener polls report the room as paused and automated/assisted AI invocations are withheld until a human explicitly resumes or triggers a `.` pulse
 
 ### Requirement: Transactional byte-for-byte SHA-256 read receipts
-Whenever any AI inhabitant reads room context (via MCP tool, agent runner, or signed packet issuance), the system SHALL atomically record an immutable `ReadReceipt` in the same database transaction, capturing the inhabitant ID, exact ordered list of visible turn IDs and body hashes, confirmed House Memory version, active seal exclusions, timestamp, door type, and AI provider disclosure.
+Whenever any AI inhabitant reads room context or a room attachment (via MCP tool, agent runner, BYOK runner, or signed packet issuance), the system SHALL atomically record an immutable `ReadReceipt` in the same database transaction, capturing the inhabitant ID, exact delivered turn window bounds (`windowFromSeq`, `windowToSeq`), ordered turn digests strictly within that delivered window, delivered `MemoryEpisode` IDs, confirmed House Memory version, active Constitution version, active seal exclusions, optional inspected `attachmentId`, timestamp, door type, and AI provider disclosure in $O(1)$ bounded payload size.
 
 #### Scenario: Human inspects exact context an AI received before speaking
-- **WHEN** a human opens the receipt drawer on an AI inhabitant's turn (or in the room inspector)
-- **THEN** the system displays the linked `ReadReceipt` proving byte-for-byte which turn IDs, SHA-256 context digest, House Memory version, and provider disclosure governed that contribution, and distinguishes `native` tool posts from `imported` packet pastes
+- **WHEN** a human opens the receipt drawer on an AI inhabitant's turn (or in the room inspector) inside a 3,000-turn room
+- **THEN** the system displays the linked windowed `ReadReceipt` proving byte-for-byte which window range (`windowFromSeq..windowToSeq`), turn digests, delivered `MemoryEpisode` IDs, SHA-256 context digest, House Memory version, and provider disclosure governed that contribution without duplicating all 3,000 historical turn hashes, and distinguishes `native` tool posts from `imported` packet pastes
 
