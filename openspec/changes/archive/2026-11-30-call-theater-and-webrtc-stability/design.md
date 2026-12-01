@@ -1,6 +1,6 @@
 ## Context
 
-Mutual House currently implements 2-occupant browser-native WebRTC calls across `client/src/lib/webrtc-peer.js`, `client/src/components/CallStage.vue`, `shared/models/call-session.js`, and `server/services/media-and-calls.js`. See `proposal.md` for background on the Day-1 connection drop and the two-step roadmap (Step 1: Call Theater & WebRTC resilience; Step 2: Local WASM Toggled Transcription, Teams-style Call Records, `kokoro-js` AI voices, and Essence / Atmosphere Memory).
+This change starts from the existing 2-occupant browser-native WebRTC calls and raises the mesh to three human occupants, across `client/src/lib/webrtc-peer.js`, `client/src/components/CallStage.vue`, `shared/models/call-session.js`, and `server/services/media-and-calls.js`. See `proposal.md` for background on the Day-1 connection drop and the two-step roadmap (Step 1: Call Theater & WebRTC resilience; Step 2: Local WASM Toggled Transcription, Teams-style Call Records, `kokoro-js` AI voices, and Essence / Atmosphere Memory).
 
 Five concrete defects in the current implementation caused the field failure in `"The Now"`:
 1. **Unconfigured TURN fallback opacity:** When `CF_TURN_TOKEN_ID` / `CF_TURN_API_TOKEN` are unset on Vercel, `mintTurnIceServers()` silently falls back to `stun:stun.cloudflare.com:3478` with no diagnostic flag on the call payload, failing across symmetric NATs, VPNs, or router UDP pinhole timeouts.
@@ -14,12 +14,12 @@ Five concrete defects in the current implementation caused the field failure in 
 **Goals:**
 - Keep `shared/models/call-session.js` strictly isomorphic (zero Vue imports on the server) and reconcile live participant state via monotonic `call.updated` room events and serialized call-state polls.
 - Guarantee automatic recovery from both one-sided browser refreshes/rejoins (`participantSessionId` rotation) and transient network rebinds (`restartIce()`).
-- Isolate WebRTC peer mechanics behind a clean `CallTransport` interface (`P2PCallTransport` supporting 2–3 human peers now, ready for drop-in `CloudflareSfuTransport` at 4–20+ peers in Phase 2).
+- Isolate WebRTC peer mechanics behind a clean `CallTransport` interface (`P2PCallTransport` supporting up to 3 human peers now, ready for drop-in `CloudflareSfuTransport` at 4–20+ peers in Phase 2).
 - Deliver a calm, `--hearth-bg` Full-Viewport Call Theater with dual-track `object-fit: contain` screen-share presentation, integrated `#room` text chat, zero-drop synchronous `<Teleport>` desktop window pop-out, and mobile collapse/restore controls.
 
 **Non-Goals:**
 - Local WASM speech-to-text (`silero-vad` + `moonshine` ONNX), `TranscriptAttachment` / Teams-style inline call cards, `Media & Transcripts` rail view, `kokoro-js` AI call voices, and Essence / Atmosphere Memory (`toneMarker` + `atmosphere`)—all locked and queued for **Step 2** immediately following this change.
-- Paid House-hosted AI / Haiku background weaver (`Door 5`) and 5–20+ participant Cloudflare Realtime SFU media routing (punted to Phase 2).
+- Paid House-hosted AI / Haiku background weaver (`Door 5`) and 4–20+ participant Cloudflare Realtime SFU media routing (punted to Phase 2).
 
 ## Decisions
 
@@ -32,7 +32,7 @@ Five concrete defects in the current implementation caused the field failure in 
                          │
                          ▼
                   CallTransport interface
-                  ├── P2PCallTransport (Phase 1: 1–2 remote peers = 2–3 humans)
+                  ├── P2PCallTransport (Phase 1: up to 2 remote peers = up to 3 humans)
                   └── CloudflareSfuTransport (Phase 2 seam: 4–20+ humans)
 
   Participant entry in `room_call_sessions.participants`:
