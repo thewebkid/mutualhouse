@@ -1,7 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { globalState, showError } from '../lib/state.js';
-import { loadEarlierTurns } from '../lib/mut/house-orchestration.js';
+import {
+  jumpToLatestTurns,
+  loadEarlierTurns,
+  loadLaterTurns,
+  openRoomWindow,
+} from '../lib/mut/house-orchestration.js';
+import { COOLDOWN_MS, MAX_TURNS, RESTING_TURNS, sentinelIndex } from '../lib/timeline-buffer.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { signatureStyle } from '../lib/signature.js';
 import AppIcon from './AppIcon.vue';
@@ -20,6 +26,8 @@ const lightbox = ref(null);
 let highlightTimer = null;
 let stuckToBottom = true;
 let resizeObserver = null;
+let releaseWindow = null;
+let unmounted = false;
 
 const viewer = computed(() => props.house.viewer);
 
@@ -107,25 +115,130 @@ function isNearBottom() {
   return el.scrollHeight - el.scrollTop - el.clientHeight < 180;
 }
 
-// A room holds its recent turns; older ones come in a page at a time. Keep the reader exactly where they
-// were while the older turns are placed above them.
-const loadingEarlier = ref(false);
-async function showEarlier() {
+// ---------------------------------------------------------------------------------------------------
+// Buffering history. The window of turns this room holds slides as the reader scrolls (the numbers and
+// the reasoning are in lib/timeline-buffer.js). Four things make it feel like nothing happens:
+//
+//   1. Edge sentinels. The 5th turn from each end of what is rendered marks the "near the edge" zone.
+//      The reader is in the top zone while the viewport's top edge is at or above that turn's bottom,
+//      and in the bottom zone while the viewport's bottom edge is at or below that turn's top. Entering
+//      a zone fetches the next page, so history is already arriving before the reader hits the real
+//      edge. This is a position test on every scroll frame, not an IntersectionObserver: turns can be
+//      taller than a fifth of the viewport, in which case the 5th turn is never "visible" at the very
+//      top and an intersection would never fire. After a page lands, the new sentinel is ~25 turns
+//      away, so the zone is empty again and nothing loads until the reader gets there.
+//   2. Anchoring. Before any change to the window, the first visible turn and its offset from the top
+//      of the viewport are recorded; afterwards the scroll position is moved to put that turn back
+//      exactly where it was. Prepending 25 turns, or dropping 25 from the far end, is invisible.
+//      Native `overflow-anchor` is switched off in CSS so there is exactly one mechanism.
+//   3. A ResizeObserver re-applies that anchor when late media (images, audio cards) changes the
+//      list's height, and keeps a reader at the live tail pinned to it.
+//   4. Pacing. One load per direction at a time (shared by every timeline showing this Room), and a
+//      short cooldown after each, so dragging the scrollbar thumb to the top pulls page after page,
+//      the thumb easing down as each lands, without a burst of requests.
+// ---------------------------------------------------------------------------------------------------
+
+/** Parked in history: newer turns exist that are not loaded, so the live tail is not on screen. */
+const parkedInHistory = computed(() => props.room.detachedFromTail);
+
+// True while a page is being placed, so the live region does not read 25 turns aloud as they appear
+const paging = ref(false);
+
+let lastAnchor = null;
+let armed = false; // sentinels do nothing until the first scroll-to-bottom has happened
+let topSentinel = null;
+let bottomSentinel = null;
+let cooldownTimer = null;
+const busy = { top: false, bottom: false };
+
+/** The reader is pinned to the live tail: at the bottom, and the window actually reaches the tail. */
+function pinned() {
+  return stuckToBottom && !props.room.detachedFromTail;
+}
+
+function captureAnchor() {
   const el = scroller.value;
-  if (!el || loadingEarlier.value) return;
-  loadingEarlier.value = true;
-  stuckToBottom = false;
-  const heightBefore = el.scrollHeight;
-  const topBefore = el.scrollTop;
+  if (!el) return null;
+  const top = el.getBoundingClientRect().top;
+  for (const row of el.querySelectorAll('.turn-row')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.bottom > top + 1) return { id: row.id, offset: rect.top - top };
+  }
+  return null;
+}
+
+function restoreAnchor(anchor) {
+  const el = scroller.value;
+  if (!el || !anchor) return;
+  const row = el.querySelector(`#${CSS.escape(anchor.id)}`);
+  if (!row) return;
+  const delta = row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+  if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+}
+
+let anchorFrame = 0;
+function onScroll() {
+  stuckToBottom = isNearBottom();
+  if (anchorFrame) return;
+  anchorFrame = requestAnimationFrame(() => {
+    anchorFrame = 0;
+    lastAnchor = captureAnchor();
+    checkEdges();
+  });
+}
+
+/** The viewport has reached the first-five-turns zone at the top of the window. */
+function inTopZone() {
+  const root = scroller.value;
+  if (!topSentinel?.isConnected || !root) return false;
+  return topSentinel.getBoundingClientRect().bottom > root.getBoundingClientRect().top;
+}
+
+/** The viewport has reached the last-five-turns zone at the bottom of the window. */
+function inBottomZone() {
+  const root = scroller.value;
+  if (!bottomSentinel?.isConnected || !root) return false;
+  return bottomSentinel.getBoundingClientRect().top < root.getBoundingClientRect().bottom;
+}
+
+/** Fetches the next page at one edge, keeping the reader exactly where they were. */
+async function pull(side) {
+  const room = props.room;
+  if (!armed || busy[side]) return;
+  if (side === 'top' ? !room.hasEarlierTurns : !room.hasLaterTurns) return;
+  busy[side] = true;
+  paging.value = true;
+  if (side === 'top') stuckToBottom = false;
+  const anchor = captureAnchor();
+  lastAnchor = anchor;
   try {
-    await loadEarlierTurns(props.room);
+    await (side === 'top' ? loadEarlierTurns(room) : loadLaterTurns(room));
     await nextTick();
-    el.scrollTop = topBefore + (el.scrollHeight - heightBefore);
+    restoreAnchor(anchor);
   } catch (err) {
     showError(err.message || 'Earlier turns could not be loaded.');
   } finally {
-    loadingEarlier.value = false;
+    busy[side] = false;
+    paging.value = busy.top || busy.bottom;
+    // Still at an edge after the cooldown (the thumb is still being dragged)? Take the next page.
+    clearTimeout(cooldownTimer);
+    cooldownTimer = setTimeout(checkEdges, COOLDOWN_MS);
   }
+}
+
+function checkEdges() {
+  if (!armed || unmounted) return;
+  if (inTopZone()) pull('top');
+  if (inBottomZone()) pull('bottom');
+}
+
+/** Marks the turns that are now 5th from each end of what is rendered. */
+function bindSentinels() {
+  topSentinel = bottomSentinel = null;
+  const rows = list.value ? [...list.value.querySelectorAll('.turn-row')] : [];
+  if (!rows.length) return;
+  topSentinel = rows[sentinelIndex(rows.length, 'top')] ?? null;
+  bottomSentinel = rows[sentinelIndex(rows.length, 'bottom')] ?? null;
 }
 
 function scrollToBottom(smooth = true) {
@@ -134,30 +247,75 @@ function scrollToBottom(smooth = true) {
   el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
 }
 
-function onScroll() {
-  stuckToBottom = isNearBottom();
+/** Back to the room's latest turns: the bar's action. */
+const returning = ref(false);
+async function jumpToLatest() {
+  if (returning.value) return;
+  returning.value = true;
+  try {
+    await jumpToLatestTurns(props.room);
+    stuckToBottom = true;
+    await nextTick();
+    scrollToBottom(false);
+  } catch (err) {
+    showError(err.message || 'Could not return to the latest turns.');
+  } finally {
+    returning.value = false;
+  }
 }
 
 watch(
   () => visibleTurns.value.length,
   async () => {
     const last = visibleTurns.value[visibleTurns.value.length - 1];
-    if (last && last.authorId === viewer.value?.id) stuckToBottom = true;
+    if (last && last.authorId === viewer.value?.id && !props.room.detachedFromTail) stuckToBottom = true;
+    // A room left open at the tail keeps receiving live turns; let the oldest go so it stays bounded
+    if (pinned() && props.room.turns.length > MAX_TURNS) props.room.trimOldest(props.room.turns.length - RESTING_TURNS);
     await nextTick();
-    if (stuckToBottom) scrollToBottom();
+    if (pinned()) scrollToBottom();
   }
 );
+
+// Whenever the ends of the window change, the sentinels move with them
+watch(
+  () => [entries.value.length, entries.value[0]?.key, entries.value[entries.value.length - 1]?.key],
+  () => bindSentinels(),
+  { flush: 'post' }
+);
+
+// A different room: open it from a clean window, land on its latest turn, then let the edges act
+async function openRoom(room, previousRelease) {
+  armed = false;
+  previousRelease?.();
+  stuckToBottom = true;
+  lastAnchor = null;
+  const release = await openRoomWindow(room);
+  if (unmounted || props.room !== room) {
+    release();
+    return;
+  }
+  releaseWindow = release;
+  await nextTick();
+  scrollToBottom(false);
+  bindSentinels();
+  // Arm after the jump to the bottom has painted; before that the top of the list is "in view"
+  requestAnimationFrame(() => {
+    armed = true;
+    checkEdges();
+  });
+}
 
 watch(
-  () => props.room.id,
-  async () => {
-    stuckToBottom = true;
-    await nextTick();
-    scrollToBottom(false);
+  () => props.room,
+  (room) => {
+    const previous = releaseWindow;
+    releaseWindow = null;
+    openRoom(room, previous);
   }
 );
 
-// Late-loading media grows the list after the first scroll; keep a bottom-pinned reader pinned
+// Late-loading media grows the list after the first scroll: a reader at the tail stays pinned to it,
+// and anyone else keeps the turn they were looking at where it was
 watch(list, (el, prev) => {
   if (prev) resizeObserver?.unobserve(prev);
   if (el) resizeObserver?.observe(el);
@@ -167,20 +325,25 @@ function onKeydown(ev) {
   if (ev.key === 'Escape' && lightbox.value) lightbox.value = null;
 }
 
-onMounted(async () => {
+onMounted(() => {
   window.addEventListener('keydown', onKeydown);
   resizeObserver = new ResizeObserver(() => {
-    if (stuckToBottom) scrollToBottom(false);
+    if (pinned()) scrollToBottom(false);
+    else if (!busy.top && !busy.bottom) restoreAnchor(lastAnchor);
   });
   if (list.value) resizeObserver.observe(list.value);
-  await nextTick();
-  scrollToBottom(false);
+  openRoom(props.room, null);
 });
 
 onBeforeUnmount(() => {
+  unmounted = true;
   window.removeEventListener('keydown', onKeydown);
   resizeObserver?.disconnect();
+  cancelAnimationFrame(anchorFrame);
+  clearTimeout(cooldownTimer);
   clearTimeout(highlightTimer);
+  releaseWindow?.();
+  releaseWindow = null;
 });
 </script>
 
@@ -189,7 +352,8 @@ onBeforeUnmount(() => {
     ref="scroller"
     class="stage-scroll"
     role="log"
-    aria-live="polite"
+    :aria-live="paging ? 'off' : 'polite'"
+    :aria-busy="paging"
     :aria-label="`#${room.slug} timeline`"
     @scroll.passive="onScroll"
   >
@@ -203,12 +367,6 @@ onBeforeUnmount(() => {
         Want an AI in the conversation? Welcome one from <strong>Housekeeping → AI inhabitants</strong> — it takes
         about a minute.
       </p>
-    </div>
-
-    <div v-if="room.hasEarlierTurns" class="load-earlier leaf">
-      <button type="button" class="quiet-btn" :disabled="loadingEarlier" @click="showEarlier">
-        {{ loadingEarlier ? 'Loading…' : `Show earlier turns (#1–#${room.turns[0].seq - 1})` }}
-      </button>
     </div>
 
     <ol v-if="entries.length" ref="list" class="turn-list leaf">
@@ -322,6 +480,15 @@ onBeforeUnmount(() => {
         </li>
       </template>
     </ol>
+
+    <!-- While the window is parked in earlier history the live tail is not on screen, and new turns are
+         not placed under the reader. One quiet way back; no count of what was missed. -->
+    <div v-if="parkedInHistory" class="jump-latest">
+      <button type="button" class="jump-latest-btn" :disabled="returning" @click="jumpToLatest">
+        <span>You're reading earlier conversation</span>
+        <strong>Jump to latest</strong>
+      </button>
+    </div>
 
     <Teleport to="body">
       <Transition name="fade">

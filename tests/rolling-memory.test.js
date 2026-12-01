@@ -71,6 +71,17 @@ describe('Rolling room memory', () => {
     await db.query(`UPDATE rooms SET last_turn_seq = $1 WHERE id = $2`, [n, roomId]);
   }
 
+  /** Episodes `from`..`to` of ten turns each (episode g covers turns g*10-9..g*10), the newest just now. */
+  async function seedEpisodes(to, from = 1) {
+    await db.query(
+      `INSERT INTO memory_episodes (id, house_id, room_id, slug, title, episode_date, from_turn_seq, to_turn_seq, author_inhabitant_id, created_at)
+       SELECT 'ep' || g, $1, $2, 'ep' || g, 'Episode ' || g, '2026-01-01', g * 10 - 9, g * 10, $3,
+              NOW() - (($4::int - g) * INTERVAL '1 hour')
+       FROM generate_series($5::int, $4::int) g`,
+      [house.id, roomId, ronInhId, to, from]
+    );
+  }
+
   async function welcomeRunner(name) {
     const res = await ron.req(`/api/houses/${house.id}/inhabitants/ai`, {
       method: 'POST',
@@ -200,6 +211,36 @@ describe('Rolling room memory', () => {
       expect(own.structuredContent.turns.map((t) => t.seq)).toContain(35);
     });
 
+    it('stamps every turn with the time it was said, so "around 6pm" can be answered from the text alone', async () => {
+      await seedTurns(3);
+      const doc = await welcomeRunner('Doc');
+      await db.query(`UPDATE turns SET created_at = '2026-09-04T18:04:30Z' WHERE seq = 3`);
+
+      const text = (await callTool(app, doc.id, doc.key, 'house_read', {})).content[0].text;
+      expect(text).toContain('### #3 · Ron (human) · 2026-09-04 18:04 UTC · id:`t3`');
+    });
+
+    it('lists a bounded index of older episodes however many the room has, and says where the rest are', async () => {
+      await seedTurns(500);
+      await seedEpisodes(40); // episodes 1..40 cover turns 1..400
+      const doc = await welcomeRunner('Doc');
+
+      const read = await callTool(app, doc.id, doc.key, 'house_read', {});
+      const text = read.content[0].text;
+      // 3 in full, 25 in the index, and the 12 before those named but not listed
+      expect(text).toContain('…and 12 still earlier episodes');
+      expect(text).toContain('house_search');
+      expect(text).toContain('Episode 15');
+      expect(text).not.toContain('Episode 12 ·');
+      expect(read.structuredContent.episodes).toMatchObject({ earlierCount: 37, omittedCount: 12 });
+
+      // The receipt records what the reader was actually shown
+      const { rows } = await db.query(`SELECT episode_ids FROM read_receipts WHERE id = $1`, [read.structuredContent.readReceiptId]);
+      expect(rows[0].episode_ids).toHaveLength(28);
+      expect(rows[0].episode_ids).not.toContain('ep1');
+      expect(rows[0].episode_ids).toContain('ep40');
+    });
+
     it('lists a voice note\'s transcript and a file\'s id inline', async () => {
       await seedTurns(3);
       const doc = await welcomeRunner('Doc');
@@ -327,6 +368,55 @@ describe('Rolling room memory', () => {
       const clodEnter = (await callTool(app, clod.id, clod.key, 'house_enter', {})).content[0].text;
       expect(clodEnter).not.toContain('## Housekeeping for you');
       expect((await lease()).who).toBe(muse.id);
+    });
+
+    describe('inviting a Living Summary draft along with the episode', () => {
+      /** Muse arrives and is asked for housekeeping; returns what the chore said. */
+      async function choreFor(ai) {
+        await db.query(`UPDATE rooms SET weave_lease_expires_at = NULL, weave_lease_inhabitant_id = NULL WHERE id = $1`, [roomId]);
+        return (await callTool(app, ai.id, ai.key, 'house_enter', {})).content[0].text;
+      }
+
+      it('asks once the house has woven enough since its summary was last confirmed', async () => {
+        await seedTurns(300);
+        await seedEpisodes(6); // turns 1..60 woven; 240 more are owed
+        const muse = await welcomeRunner('Muse');
+
+        const text = await choreFor(muse);
+        expect(text).toContain('## Housekeeping for you');
+        expect(text).toContain('woven 6 episodes since its Living Summary was last confirmed');
+        expect(text).toContain('livingSummaryDraft');
+        expect(text).toContain('A person reviews and confirms it');
+      });
+
+      it('stays quiet while few episodes are new, or a draft already waits for a person', async () => {
+        await seedTurns(300);
+        await seedEpisodes(4);
+        const muse = await welcomeRunner('Muse');
+        expect(await choreFor(muse)).not.toContain('Living Summary was last confirmed');
+
+        await seedEpisodes(10, 5);
+        expect(await choreFor(muse)).toContain('Living Summary was last confirmed');
+
+        await db.query(
+          `INSERT INTO living_summaries (id, house_id, version, status, arc, drafted_by_inhabitant_id)
+           VALUES ('ls-draft', $1, 1, 'draft', 'A draft.', $2)`,
+          [house.id, muse.id]
+        );
+        expect(await choreFor(muse)).not.toContain('Living Summary was last confirmed');
+      });
+
+      it('counts only episodes since the last confirmation', async () => {
+        await seedTurns(300);
+        await seedEpisodes(8);
+        await db.query(
+          `INSERT INTO living_summaries (id, house_id, version, status, arc, drafted_by_inhabitant_id, confirmed_by_inhabitant_id, confirmed_at)
+           VALUES ('ls-ok', $1, 1, 'confirmed', 'Settled.', $2, $3, NOW())`,
+          [house.id, ronInhId, ronInhId]
+        );
+        const muse = await welcomeRunner('Muse');
+        expect(await choreFor(muse)).not.toContain('Living Summary was last confirmed');
+      });
     });
 
     it('lets a lapsed lease be taken by the next AI', async () => {

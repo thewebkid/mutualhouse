@@ -1384,7 +1384,13 @@ export function createServerApp() {
     return c.json({
       turns: window.turns.map((t) => t.toVisibleDef(viewer)),
       receipts: receiptRows.map(mapReceiptRow),
-      window: { fromSeq: window.fromSeq, toSeq: window.toSeq, hasEarlier: window.hasEarlier },
+      // `hasLater` is how a client paging forward through history knows it has reached the live tail
+      window: {
+        fromSeq: window.fromSeq,
+        toSeq: window.toSeq,
+        hasEarlier: window.hasEarlier,
+        hasLater: window.toSeq < Number(auth.room.lastTurnSeq || 0),
+      },
     });
   });
 
@@ -1632,6 +1638,8 @@ export function createServerApp() {
       house: ctx.fullHouse,
       viewer: ctx.viewer,
       query: c.req.query('q'),
+      from: c.req.query('from'),
+      to: c.req.query('to'),
       roomSlug: c.req.query('room') || null,
       limit: c.req.query('limit'),
     });

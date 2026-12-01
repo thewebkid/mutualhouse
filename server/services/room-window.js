@@ -105,15 +105,35 @@ export function describeUnwovenGap({ maxWovenSeq = 0, windowFromSeq = 0 }) {
 }
 
 /**
+ * A turn's time as an AI reads it: `2026-09-04 18:04 UTC`. Minutes, not seconds, and always UTC, so
+ * "what was said Sept 4 around 6pm?" can be answered from the text alone, on any host, whether or not
+ * it passes structured content to the model.
+ */
+export function formatTurnStamp(createdAt) {
+  const d = createdAt ? new Date(createdAt) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+/**
  * The housekeeping chore as an AI reads it. The lease is the room's claim on this one inhabitant
  * for a few minutes, so two AIs are never asked to write the same summary.
+ *
+ * `summaryEpisodes` is how many episodes the house has woven since its Living Summary was last
+ * confirmed (see `summaryNudgeFor`). When it is set the chore gently invites a draft in the same call.
+ * A draft governs nothing until a human confirms it.
  */
-export function formatWeaveChore({ roomSlug, fromSeq, toSeq, expiresAt, reminder = false }) {
+export function formatWeaveChore({ roomSlug, fromSeq, toSeq, expiresAt, reminder = false, summaryEpisodes = null }) {
   const until = expiresAt ? new Date(expiresAt).toISOString().slice(11, 16) + ' UTC' : 'a few minutes';
   return [
     `- \`#${roomSlug}\` has turns #${fromSeq}–#${toSeq} that no episode summarizes yet.${reminder ? ' (still yours)' : ''}`,
     `  1. Call \`house_read\` with roomSlug \`${roomSlug}\`, fromSeq ${fromSeq}, toSeq ${toSeq}, limit 100 and read them.`,
     `  2. Call \`house_propose_weave\` with episodeTitle, fromTurnSeq ${fromSeq}, toTurnSeq ${toSeq}, keyMovements, and the other fields you can fill honestly.`,
+    ...(summaryEpisodes
+      ? [
+          `  3. Optional: the house has woven ${summaryEpisodes} episodes since its Living Summary was last confirmed. If you can, add \`livingSummaryDraft\` (arc, throughLines, livingEdge) to that same call. A person reviews and confirms it before it governs any arrival.`,
+        ]
+      : []),
     `  The room is waiting on you until ${until}. Summarize what was said; do not add to it.`,
   ].join('\n');
 }

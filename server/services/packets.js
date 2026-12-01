@@ -1,6 +1,12 @@
 import { canonicalJson, sha256Hex } from '../../shared/lib/model-util.js';
 import { formatHouseholdTreeMarkdown } from '../../shared/models/house.js';
-import { TAIL_TURNS, describeUnwovenGap, formatTurnAttachments, loadRoomWindow } from './room-window.js';
+import {
+  TAIL_TURNS,
+  describeUnwovenGap,
+  formatTurnAttachments,
+  formatTurnStamp,
+  loadRoomWindow,
+} from './room-window.js';
 import {
   randomId,
   signWithHouseEd25519,
@@ -64,7 +70,8 @@ export async function issueSignedManualPacket(
         .map((t) => {
           const author = roomModel.house.getInhabitant(t.authorId)?.name ?? t.authorId;
           const content = [t.body || '', ...formatTurnAttachments(t)].filter(Boolean).join('\n');
-          return `### ${author} (Turn #${t.seq})\n${content || '_(empty)_'}`;
+          const stamp = formatTurnStamp(t.createdAt);
+          return `### ${author} (Turn #${t.seq})${stamp ? ` · ${stamp}` : ''}\n${content || '_(empty)_'}`;
         })
         .join('\n\n')
     : '_No prior turns in this room yet._';

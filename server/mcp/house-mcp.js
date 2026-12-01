@@ -26,6 +26,7 @@ import {
   proposeOrAmendLivingSummaryInDb,
   readableRooms,
   searchHouseRecordsInDb,
+  summaryNudgeFor,
 } from '../services/memory-service.js';
 import { ensurePdfText, readRawAttachmentBytes } from '../services/media-and-calls.js';
 import { Turn } from '../../shared/models/turn.js';
@@ -33,6 +34,7 @@ import { randomId } from '../services/crypto.js';
 import {
   describeUnwovenGap,
   formatTurnAttachments,
+  formatTurnStamp,
   formatWeaveChore,
   loadRoomWindow,
 } from '../services/room-window.js';
@@ -53,11 +55,14 @@ const mark = (text) => String(text || '').replace(/\s+/g, ' ').replace(/<\/?b>/g
 
 /** Search hits as Markdown, each ending in the exact call that reads it. */
 function formatSearchResults(found) {
-  const { query, episodes, turns, attachments } = found;
+  const { query, episodes, turns, attachments, from, to, moreTurns } = found;
+  const window =
+    from || to ? ` (${from ? `from ${formatTurnStamp(from)}` : 'any time'}${to ? ` until ${formatTurnStamp(to)}` : ''})` : '';
+  const what = query ? `"${query}"` : 'that time window';
   if (!episodes.length && !turns.length && !attachments.length) {
-    return `No matches for "${query}" in the rooms you can read.`;
+    return `No matches for ${what}${window} in the rooms you can read.`;
   }
-  const lines = [`# Search: "${query}"`];
+  const lines = [`# Search: ${query ? `"${query}"` : 'by time'}${window}`];
   if (episodes.length) {
     lines.push('', '## Episodes');
     for (const e of episodes) {
@@ -72,9 +77,15 @@ function formatSearchResults(found) {
     lines.push('', '## Turns');
     for (const t of turns) {
       lines.push(
-        `- #${t.seq} · ${t.authorName} · #${t.roomSlug} · ${t.createdAt.slice(0, 10)}`,
+        `- #${t.seq} · ${t.authorName} · #${t.roomSlug} · ${formatTurnStamp(t.createdAt)}`,
         `  ${mark(t.excerpt)}`,
         `  → house_read roomSlug="${t.roomSlug}" fromSeq=${Math.max(1, t.seq - 5)} toSeq=${t.seq + 5}`
+      );
+    }
+    if (moreTurns) {
+      lines.push(
+        '',
+        '_More turns match than are shown. Narrow `from` / `to`, or add words to `query`, to see the rest._'
       );
     }
   }
@@ -430,6 +441,8 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               if (lease) chores.push({ roomSlug: r.slug, ...lease });
             }
           }
+          // Asked once, not per chore: a house that is overdue for a summary says so on its first chore
+          const enterSummaryEpisodes = chores.length ? await summaryNudgeFor(db, fullHouse.id) : null;
 
           const pendingInvocations = await listPendingInvocations(db, viewer.id);
           const activeSummary = fullHouse.memory.activeConfirmedSummary;
@@ -469,7 +482,11 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
             }),
             '',
             ...(chores.length
-              ? ['## Housekeeping for you', ...chores.map((c) => formatWeaveChore(c)), '']
+              ? [
+                  '## Housekeeping for you',
+                  ...chores.map((c, i) => formatWeaveChore({ ...c, summaryEpisodes: i === 0 ? enterSummaryEpisodes : null })),
+                  '',
+                ]
               : []),
             STAYING_PRESENT_GUIDE,
             hostSetupNote({
@@ -636,7 +653,8 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                   ]
                     .filter(Boolean)
                     .join('\n');
-                  return `### #${t.seq} · ${authorLabel} · id:\`${t.id}\`${t.sealId ? ` · seal:\`${t.sealId}\`` : ''}\n${address || '_(empty)_'}`;
+                  const stamp = formatTurnStamp(t.createdAt);
+                  return `### #${t.seq} · ${authorLabel}${stamp ? ` · ${stamp}` : ''} · id:\`${t.id}\`${t.sealId ? ` · seal:\`${t.sealId}\`` : ''}\n${address || '_(empty)_'}`;
                 })
               : ['_No visible turns in this range._']),
           ].filter((x) => x !== null);
@@ -661,6 +679,8 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                       toTurnSeq: ep.toTurnSeq,
                     })),
                     earlierCount: spine.older.length,
+                    // Earlier episodes the index does not list; reachable through house_search
+                    omittedCount: spine.omitted,
                   }
                 : null,
               turns: filteredTurns.map((t) => {
@@ -700,15 +720,28 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Search what the house has said',
           description:
-            'Find earlier conversation: episode summaries, turns, and the text of voice notes and PDFs. Use it when someone asks you to remember something from before. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
+            'Find earlier conversation: episode summaries, turns, and the text of voice notes and PDFs. Use it when someone asks you to remember something from before. Search by words (query), by time (from / to), or both: for "what was said Sept 4 around 6pm?" leave query out and give from and to, such as from 2026-09-04T17:30:00-07:00 and to 2026-09-04T18:30:00-07:00, and you get that window oldest first. Every turn is stamped in UTC. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
           inputSchema: {
-            query: z.string().min(2).max(200).describe('Words to look for, as you would type them into a search box'),
+            query: z
+              .string()
+              .min(2)
+              .max(200)
+              .optional()
+              .describe('Words to look for, as you would type them into a search box. Optional when from or to is given.'),
+            from: z
+              .string()
+              .optional()
+              .describe('Only things said at or after this ISO 8601 date or date-time. A bare date (2026-09-04) means the start of that day, UTC.'),
+            to: z
+              .string()
+              .optional()
+              .describe('Only things said before this ISO 8601 date or date-time. A bare date (2026-09-04) includes that whole day, UTC.'),
             roomSlug: z.string().optional().describe('Search one room only'),
             limit: z.number().int().min(1).max(25).optional().describe('Most hits per kind (default 10)'),
           },
           annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
         },
-        async ({ query, roomSlug, limit }) => {
+        async ({ query, from, to, roomSlug, limit }) => {
           const ctx = await hydrateHouseForViewer(db, {
             houseIdOrSlug: authInfo.extra.houseId,
             viewerInhabitantId: inhabitantId,
@@ -716,7 +749,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
           });
           if (!ctx) throw new Error('House not found.');
           const { fullHouse, viewer } = ctx;
-          const found = await searchHouseRecordsInDb(db, { house: fullHouse, viewer, query, roomSlug, limit });
+          const found = await searchHouseRecordsInDb(db, { house: fullHouse, viewer, query, from, to, roomSlug, limit });
           return {
             content: [{ type: 'text', text: formatSearchResults(found) }],
             structuredContent: found,
@@ -939,7 +972,9 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               roomId: room.id,
               inhabitant: viewer,
             });
-            if (lease) chore = { roomSlug: room.slug, ...lease };
+            if (lease) {
+              chore = { roomSlug: room.slug, ...lease, summaryEpisodes: await summaryNudgeFor(db, fullHouse.id) };
+            }
           }
 
           return {
@@ -1141,7 +1176,12 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               lines.push(
                 `- \`weave\` in \`#${item.roomSlug}\` (${item.id})`,
                 held
-                  ? formatWeaveChore({ roomSlug: item.roomSlug, ...item.weave, expiresAt: held.expiresAt })
+                  ? formatWeaveChore({
+                      roomSlug: item.roomSlug,
+                      ...item.weave,
+                      expiresAt: held.expiresAt,
+                      summaryEpisodes: await summaryNudgeFor(db, authInfo.extra.houseId),
+                    })
                   : '  This chore has lapsed; the room will ask again if it is still needed.'
               );
               continue;

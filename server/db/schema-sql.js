@@ -259,6 +259,8 @@ CREATE TABLE IF NOT EXISTS turns (
 );
 
 CREATE INDEX IF NOT EXISTS idx_turns_room_seq ON turns(room_id, seq);
+-- house_search by date ("what was said Sept 4 around 6pm?") ranges over created_at within a room
+CREATE INDEX IF NOT EXISTS idx_turns_room_created ON turns(room_id, created_at);
 
 CREATE TABLE IF NOT EXISTS attachments (
   id TEXT PRIMARY KEY,

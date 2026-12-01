@@ -51,6 +51,11 @@ export class Room {
   callSession = null;
   // { inhabitantId, fromSeq, toSeq, expiresAt } while someone owes the room an episode summary
   weaveLease = null;
+  // Transient, never in `static props`. True while `turns` is a window somewhere in the room's
+  // history that no longer reaches `lastTurnSeq` (a reader scrolled far back and the newest turns
+  // were evicted to keep the buffer bounded). While detached, a live turn only advances
+  // `lastTurnSeq`; it is not spliced onto the window, which would leave a silent hole in the room.
+  detachedFromTail = false;
 
   constructor(def = {}, house = null) {
     this.house = house;
@@ -147,6 +152,81 @@ export class Room {
     return Boolean(first && first > 1);
   }
 
+  /** Seq of the newest turn held in memory (0 when none). */
+  get lastLoadedSeq() {
+    return this.turns[this.turns.length - 1]?.seq ?? 0;
+  }
+
+  /** True while newer turns exist that this room has not loaded (the window is detached from the live tail). */
+  get hasLaterTurns() {
+    return this.detachedFromTail && this.lastLoadedSeq < Number(this.lastTurnSeq || 0);
+  }
+
+  /**
+   * Drops the `count` oldest turns held in memory, so a bounded window can slide forward. The room's
+   * sequence numbers are untouched: the turns are still there, just not loaded.
+   */
+  trimOldest(count) {
+    const n = Math.min(Math.max(0, Math.floor(count) || 0), this.turns.length);
+    if (n > 0) this.turns.splice(0, n);
+    if (n > 0) this.pruneReceipts();
+    return n;
+  }
+
+  /**
+   * Drops the `count` newest turns held in memory. The window now stops short of the live tail, so the
+   * room is marked detached until it is re-attached by paging forward or reloading the latest turns.
+   */
+  trimNewest(count) {
+    const n = Math.min(Math.max(0, Math.floor(count) || 0), this.turns.length);
+    if (n > 0) {
+      this.turns.splice(this.turns.length - n, n);
+      this.detachedFromTail = true;
+      this.pruneReceipts();
+    }
+    return n;
+  }
+
+  /**
+   * Marks the window as reaching the live tail again, once paging forward has loaded the newest turn.
+   * Until then `upsertTurn` keeps live turns out of the window (see `detachedFromTail`).
+   */
+  reattachToTail() {
+    this.detachedFromTail = false;
+  }
+
+  /**
+   * Replaces the whole window with the room's latest turns (the same shape a fresh load returns) and
+   * re-attaches it to the live tail. Edits `turns` in place so existing reactive views stay bound.
+   */
+  replaceWithLatest(turnDefs = []) {
+    const next = turnDefs.map((t) => (t?.isTurn ? t : Turn.create(t, this))).sort((a, b) => a.seq - b.seq);
+    this.turns.splice(0, this.turns.length, ...next);
+    for (const t of next) t.room = this;
+    const newest = this.lastLoadedSeq;
+    if (newest > this.lastTurnSeq) this.lastTurnSeq = newest;
+    this.detachedFromTail = false;
+    this.pruneReceipts();
+  }
+
+  /**
+   * Keeps the receipts a window needs: those its loaded turns point at, plus the newest few (what a
+   * fresh load carries). Older receipts are fetched again with the turns they belong to.
+   */
+  pruneReceipts(keepNewest = 50) {
+    if (this.receipts.length <= keepNewest) return;
+    const needed = new Set(this.turns.map((t) => t.readReceiptId).filter(Boolean));
+    const newest = new Set(
+      this.receipts
+        .slice()
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, keepNewest)
+        .map((r) => r.id)
+    );
+    const kept = this.receipts.filter((r) => needed.has(r.id) || newest.has(r.id));
+    if (kept.length !== this.receipts.length) this.receipts.splice(0, this.receipts.length, ...kept);
+  }
+
   /** The weave lease, only while it has not expired. */
   get activeWeaveLease() {
     const lease = this.weaveLease;
@@ -158,16 +238,30 @@ export class Room {
 
   /**
    * What a reader needs to catch up on this room without replaying it: the most recent
-   * `fullCount` episodes in full, and a one-line index of every earlier one.
+   * `fullCount` episodes in full, and a one-line index of the `indexMax` episodes before them.
+   *
+   * The index is bounded on purpose. A room that runs for years would otherwise grow every read by a
+   * line per episode, forever. Episodes older than the index are not lost: the last line says how
+   * many there are and sends the reader to `house_search` (by topic, or by `from`/`to` date), which
+   * finds them and names the exact turns to read. `episodeIds` lists only what was delivered (full
+   * or indexed), so a receipt never claims a reader saw an episode it was not shown.
    */
-  buildEpisodeSpine({ fullCount = 3 } = {}) {
+  buildEpisodeSpine({ fullCount = 3, indexMax = 25 } = {}) {
     const all = this.episodes;
     const recent = fullCount > 0 ? all.slice(-fullCount) : [];
     const older = all.slice(0, all.length - recent.length);
+    const indexed = indexMax > 0 ? older.slice(-indexMax) : [];
+    const omitted = older.length - indexed.length;
     const lines = [];
     if (older.length) {
       lines.push(`### Earlier episodes in #${this.slug} (ask for the turn range to read them)`);
-      for (const ep of older) {
+      if (omitted > 0) {
+        lines.push(
+          `- …and ${omitted} still earlier episode${omitted === 1 ? '' : 's'}, back to ${older[0].episodeDate}, ` +
+            `not listed here. Use house_search with a topic, or from/to dates, to find them.`
+        );
+      }
+      for (const ep of indexed) {
         lines.push(`- ${ep.episodeDate} · ${ep.title} · turns #${ep.fromTurnSeq}–#${ep.toTurnSeq} · \`${ep.id}\``);
       }
       lines.push('');
@@ -178,7 +272,9 @@ export class Room {
     return {
       recent,
       older,
-      episodeIds: all.map((ep) => ep.id),
+      indexed,
+      omitted,
+      episodeIds: [...indexed, ...recent].map((ep) => ep.id),
       maxWovenSeq: this.maxWovenSeq,
       markdown: lines.join('\n').trim(),
     };
@@ -208,7 +304,7 @@ export class Room {
    * Upserts a Turn (deduplicating optimistic `commandId` or matching `id`) and
    * keeps `this.turns` sorted by chronological `turn.seq` without replacing the array.
    */
-  upsertTurn(turnDef) {
+  upsertTurn(turnDef, { force = false } = {}) {
     const incoming = turnDef?.isTurn ? turnDef : Turn.create(turnDef, this);
     incoming.room = this;
 
@@ -220,6 +316,10 @@ export class Room {
 
     if (existingIdx >= 0) {
       this.turns.splice(existingIdx, 1, incoming);
+    } else if (this.detachedFromTail && !force && incoming.seq > this.lastLoadedSeq) {
+      // A live turn arriving while the window is parked in history: only the sequence moves. The
+      // turn is fetched when the reader pages forward or jumps to the latest. (`force` is for
+      // paging itself, which deliberately appends turns just past the window.)
     } else {
       // Insert in chronological `seq` order so unveiled sealed turns land in place
       const insertAt = this.turns.findIndex((t) => t.seq > incoming.seq);

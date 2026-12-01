@@ -627,6 +627,9 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  // RoomTimeline keeps the reader's place itself when turns are added or dropped at either end of its
+  // window. Two mechanisms nudging scrollTop would fight, so the browser's is off.
+  overflow-anchor: none;
 }
 
 // House Memory, Constitution and Housekeeping are pages on the same leaf (applied as `.leaf` in markup)

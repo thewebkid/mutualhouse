@@ -16,6 +16,7 @@
   - `read_receipts` (immutable SHA-256 audit of the **window** an inhabitant was shown: ordered visible `turn_ids` and `turn_digests` in that window only, `window_from_seq`, `window_to_seq`, `episode_ids`, `attachment_id`, `memory_version`, `excluded_seal_ids`, `door_type`, `provider_disclosure`). Rows written before windows existed have null window columns.
   - `room_events` (`event_seq bigserial` monotonic cursor; `seal.released` appends a fresh event carrying unveiled turns so caught-up cursors never miss earlier-numbered sealed turns; `weave.leased` announces who owes the room a summary).
   - `inhabitant_invocations.reason` is `invoked` | `authorized_auto` | `pulse` | `weave`.
+- **Recall by date.** `idx_turns_room_created` on `turns(room_id, created_at)` serves `house_search`'s `from` / `to` range ("what was said Sept 4 around 6pm?"). `idx_turns_room_seq` serves paging by sequence.
 - **Full-text recall.** GIN indexes on `to_tsvector('simple', …)` over `turns.body`, `memory_episodes` (title and every section), and `attachments` (`file_name || transcript_text`). The `'simple'` configuration is deliberate: it stems nothing, so every language behaves alike, and PGlite matches Neon. Queries use the same expressions so the indexes apply; a substring (`ILIKE`) fallback runs only when text search finds nothing.
 
 ## Loading a house
