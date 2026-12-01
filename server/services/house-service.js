@@ -548,7 +548,7 @@ export async function createBlankHouseInDb(
     await tx.query(
       `INSERT INTO rooms (
         id, house_id, slug, name, kind, purpose, routing_mode
-      ) VALUES ($1,$2,'common-room','Common Room','common','Shared household dialogue space.','assisted')`,
+      ) VALUES ($1,$2,'common-room','Common Room','common','Shared household dialogue space.','authorized_auto')`,
       [commonRoomId, houseId]
     );
   });

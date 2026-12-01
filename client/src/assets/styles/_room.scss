@@ -156,144 +156,169 @@ li.rail-item {
 // Room header
 // ===========================================================================
 
-// The masthead: the room first (its name, who is here, how it is being paced),
-// the machinery second (`.room-head-actions`, quiet but always in view).
+// The room strip: one slim line. The room's name, how it is paced (a quiet chip that is also its
+// status), and a call button and cog on the right. Who is here lives in the rail; the rest of the
+// machinery is in the cog's flyout. On a phone the topbar carries the same controls.
 .room-head {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--space-2) var(--space-4);
-  padding: var(--space-4) var(--leaf-pad) var(--space-3);
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 3rem;
+  padding: var(--space-2) var(--leaf-pad);
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
-
-  @include phone {
-    padding: var(--space-2) var(--space-3);
-  }
 }
 
-.room-head-title {
-  flex: 1 1 18rem;
+.room-head-name {
+  flex: 0 1 auto;
   min-width: 0;
-
-  h1 {
-    margin: 0;
-    font-size: 2rem;
-    line-height: 1.15;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.room-purpose {
-  margin: 0.15rem 0 0;
-  font-size: 0.9375rem;
-  color: var(--text-muted);
-}
-
-// Who is here and how the room is paced; names alphabetical, marks all one size
-.room-presence {
+.room-controls {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 auto;
   align-items: center;
-  gap: var(--space-1) var(--space-4);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.875rem;
+  gap: var(--space-3);
+  min-width: 0;
   color: var(--text-muted);
-
-  @include phone {
-    margin-top: 0;
-  }
 }
 
-.room-presence-who {
-  display: inline-flex;
+.room-controls--compact {
+  flex: none;
+}
+
+.room-controls-buttons {
+  display: flex;
   align-items: center;
   gap: var(--space-2);
-  color: var(--text);
-  font-weight: 500;
+  margin-left: auto;
 }
 
-.room-pace {
-  font-weight: 600;
-  color: var(--text-muted);
+// A plain line that only appears when it has something to say: the room is waiting for a person, or an
+// episode is being written. No spinner; it goes away by itself.
+.room-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 
+  // Held is pine, never red
   &.is-held {
     color: var(--accent-text);
-  }
-}
-
-.room-head-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text-muted);
-
-  @include phone {
-    width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-bottom: 2px;
-
-    &::-webkit-scrollbar {
-      display: none;
-    }
-  }
-}
-
-// Controls rest in muted tones (never hover-hidden) so the machinery stays disclosed
-.room-head-actions {
-  .btn,
-  .icon-btn {
-    color: var(--text-muted);
-    background: transparent;
-    border-color: var(--border);
-    box-shadow: none;
-
-    &:hover,
-    &:focus-visible,
-    &.is-active {
-      color: var(--text-heading);
-      border-color: var(--text-muted);
-    }
-
-    &.is-active {
-      background: var(--surface-sunken);
-    }
-  }
-}
-
-.routing-select {
-  width: auto;
-  min-height: 2rem;
-  padding: 0.25rem 2rem 0.25rem 0.6rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  background-color: transparent;
-  border-color: var(--border);
-}
-
-// Icon buttons in the masthead carry a short word on desktop, where there's room
-.room-tool-label {
-  display: none;
-}
-
-@include desktop {
-  .room-head-actions .icon-btn:has(.room-tool-label) {
-    width: auto;
-    padding: 0 0.65rem;
-    gap: 0.35em;
-  }
-
-  .room-tool-label {
-    display: inline;
-    font-size: 0.8125rem;
     font-weight: 600;
   }
+}
+// In the strip, controls rest in muted tones (never hover-hidden) so the machinery stays disclosed
+.room-head .room-controls-buttons .icon-btn {
+  color: var(--text-muted);
+  background: transparent;
+  border-color: var(--border);
+  box-shadow: none;
+
+  &:hover,
+  &:focus-visible,
+  &.is-active {
+    color: var(--text-heading);
+    border-color: var(--text-muted);
+  }
+
+  &.is-active {
+    background: var(--surface-sunken);
+  }
+}
+
+// The flyout: a popover beside the cog or chip; a bottom sheet on a phone. Teleported to <body>.
+.room-flyout-scrim {
+  display: none;
+
+  @include phone {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 84;
+    background: var(--overlay);
+  }
+}
+
+.room-flyout {
+  position: fixed;
+  left: var(--space-4);
+  right: var(--space-4);
+  bottom: calc(var(--space-4) + var(--safe-bottom));
+  z-index: 85;
+  max-height: 72dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 16px 44px var(--shadow-lg),
+    0 2px 0 var(--border);
+
+  @include tablet-up {
+    right: auto;
+    bottom: auto;
+    max-height: min(34rem, 80dvh);
+  }
+}
+
+.room-flyout-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+
+  .icon-btn {
+    margin: -0.25rem -0.5rem 0 0;
+  }
+
+  .meta {
+    margin: 0.1rem 0 0;
+  }
+}
+
+.room-flyout-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text-heading);
+}
+
+.room-flyout-section {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-light);
+
+  .meta {
+    margin: var(--space-2) 0 0;
+  }
+}
+
+// The tools list borrows the context menu's rows; it sits in the flyout rather than floating
+.room-flyout .context-menu {
+  position: static;
+  min-width: 0;
+  padding: var(--space-3) 0 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-light);
+  box-shadow: none;
 }
 
 .stage-bands {

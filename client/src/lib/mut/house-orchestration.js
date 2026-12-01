@@ -446,44 +446,6 @@ export async function releaseRoomSeal(sealId) {
   return res;
 }
 
-export async function toggleRoomPause(paused = null) {
-  const room = getActiveRoom();
-  if (!room) return null;
-  const nextPaused = paused === null ? !room.paused : Boolean(paused);
-  const res = await api.dispatchRoomCommand(room.id, {
-    commandId: makeCommandId(),
-    type: 'room.pause',
-    payload: { paused: nextPaused },
-  });
-  if (Array.isArray(res.events)) applyRoomEvents(room, res.events);
-  return res;
-}
-
-export async function setRoomRoutingMode(routingMode, autoTurnCap = 3) {
-  const room = getActiveRoom();
-  if (!room) return null;
-  const res = await api.dispatchRoomCommand(room.id, {
-    commandId: makeCommandId(),
-    type: 'room.set_routing',
-    payload: { routingMode, autoTurnCap },
-  });
-  if (Array.isArray(res.events)) applyRoomEvents(room, res.events);
-  return res;
-}
-
-export async function sendTempoPulse(targetInhabitantIds = []) {
-  const room = getActiveRoom();
-  if (!room) return null;
-  const res = await api.dispatchRoomCommand(room.id, {
-    commandId: makeCommandId(),
-    type: 'room.pulse',
-    payload: { targetInhabitantIds },
-  });
-  if (Array.isArray(res.events)) applyRoomEvents(room, res.events);
-  showNotice('Tempo pulse (.) sent to connected inhabitants.');
-  return res;
-}
-
 // =============================================================================
 // INHABITANTS, KEYS, PACKETS, MEMORY, CONSTITUTIONS & EXPORT
 // =============================================================================

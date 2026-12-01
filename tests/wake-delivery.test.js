@@ -140,6 +140,12 @@ describe('invocation inbox, mentions, and wake URL', () => {
       })
     ).json();
 
+    // Rooms start on authorized auto; mentions-only is still a mode the room can be put in
+    await ron.req(`/api/rooms/${roomId}/commands`, {
+      method: 'POST',
+      body: { type: 'room.set_routing', commandId: 'mentions-only', payload: { routingMode: 'manual' } },
+    });
+
     const bare = await (
       await ron.req(`/api/rooms/${roomId}/commands`, {
         method: 'POST',
@@ -318,5 +324,56 @@ describe('invocation inbox, mentions, and wake URL', () => {
     } finally {
       await receiver.close();
     }
+  });
+
+  it('starts on authorized auto, stops itself at the cap, and resumes when a person speaks', async () => {
+    const ron = createSessionClient(app);
+    await signIn(ron, 'ron@mutualhouse.org', 'Ron');
+    const { house } = await (
+      await ron.req('/api/houses', { method: 'POST', body: { name: 'The Now', slug: 'the-now', coordinates: '0002' } })
+    ).json();
+    const roomId = house.rooms[0].id;
+    expect(house.rooms[0].routingMode).toBe('authorized_auto');
+
+    const { inhabitant: doc, apiKey: docKey } = await (
+      await ron.req(`/api/houses/${house.id}/inhabitants/ai`, {
+        method: 'POST',
+        body: { name: 'Doc', handle: 'doc', provider: 'grok', arrivalNumber: 1, doorType: 'agent_loop' },
+      })
+    ).json();
+    await ron.req(`/api/rooms/${roomId}/commands`, {
+      method: 'POST',
+      body: { type: 'room.set_routing', commandId: 'cap-1', payload: { routingMode: 'authorized_auto', autoTurnCap: 1 } },
+    });
+
+    // The AI's one allowed turn in a row, then the room waits
+    const first = await (await mcpCall(app, doc.id, docKey, 'house_post', { body: 'I have the floor.' })).json();
+    expect(first.result.structuredContent.seq).toBe(1);
+    const held = await (await mcpCall(app, doc.id, docKey, 'house_post', { body: 'And again.' })).json();
+    expect(JSON.stringify(held)).toContain('paused');
+
+    // A person speaking is enough: no resume button, and the AI is offered the turn like any other
+    const reply = await (
+      await ron.req(`/api/rooms/${roomId}/commands`, {
+        method: 'POST',
+        body: { type: 'turn.post', commandId: 'person-speaks', payload: { body: 'Go on, Doc.' } },
+      })
+    ).json();
+    expect(reply.events.find((ev) => ev.type === 'turn.posted').payload.paused).toBe(false);
+    expect((await listen(app, doc.id, docKey)).wakes.map((wake) => wake.reason)).toEqual(['authorized_auto']);
+    const resumed = await (await mcpCall(app, doc.id, docKey, 'house_post', { body: 'Thank you.' })).json();
+    expect(resumed.result.structuredContent.seq).toBe(3);
+
+    // A pause someone set on purpose is not lifted by a person speaking
+    await ron.req(`/api/rooms/${roomId}/commands`, {
+      method: 'POST',
+      body: { type: 'room.pause', commandId: 'hold', payload: { paused: true } },
+    });
+    await ron.req(`/api/rooms/${roomId}/commands`, {
+      method: 'POST',
+      body: { type: 'turn.post', commandId: 'still-held', payload: { body: 'Still holding.' } },
+    });
+    const stillHeld = await (await mcpCall(app, doc.id, docKey, 'house_post', { body: 'Hello?' })).json();
+    expect(JSON.stringify(stillHeld)).toContain('paused');
   });
 });

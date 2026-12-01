@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
 import { globalState, showError } from '../lib/state.js';
-import { postRoomTurn, sendTempoPulse, uploadRoomFile } from '../lib/mut/house-orchestration.js';
+import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
 import {
   cancelVoiceRecording,
   finishAndSendVoiceRecording,
@@ -203,14 +203,6 @@ function removePending(id) {
   pending.value = pending.value.filter((a) => a.id !== id);
 }
 
-async function pulse() {
-  try {
-    await sendTempoPulse([...invoked.value]);
-  } catch (err) {
-    showError(err.message);
-  }
-}
-
 function excerpt(text = '') {
   const clean = String(text).replace(/\s+/g, ' ').trim();
   return clean.length > 90 ? `${clean.slice(0, 90)}…` : clean || '(attachment)';
@@ -379,16 +371,6 @@ function excerpt(text = '') {
 
           <div class="composer-send">
             <span class="meta hide-phone">Enter to send · Shift+Enter for a new line</span>
-            <button
-              v-if="ais.length"
-              type="button"
-              class="icon-btn icon-btn--outline"
-              title="Nudge — a quiet tap on the shoulder for the invoked AIs"
-              aria-label="Nudge invoked inhabitants"
-              @click="pulse"
-            >
-              <AppIcon name="pulse" />
-            </button>
             <button type="button" class="btn btn--sm btn--primary" :disabled="!canSend" @click="send">
               Send <AppIcon name="send" />
             </button>

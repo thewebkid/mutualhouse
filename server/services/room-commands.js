@@ -196,14 +196,19 @@ export async function executeRoomCommand(
         actor.isAi &&
         roomRow.routing_mode === 'authorized_auto' &&
         nextConsecutiveAi >= Number(roomRow.auto_turn_cap || 3);
+      // A room that stopped itself at the cap picks up again when a person speaks. A pause a person
+      // set on purpose is not touched.
+      const resumed = actor.isHuman && Boolean(roomRow.paused) && Boolean(roomRow.auto_paused);
+      const pausedNow = resumed ? false : Boolean(roomRow.paused || autoPaused);
 
       await tx.query(
         `UPDATE rooms
          SET last_turn_seq = $1,
              consecutive_ai_turns = $2,
-             paused = CASE WHEN $3 THEN TRUE ELSE paused END
-         WHERE id = $4`,
-        [nextTurnSeq, nextConsecutiveAi, autoPaused, roomId]
+             paused = $3,
+             auto_paused = CASE WHEN $4 THEN TRUE WHEN $5 THEN FALSE ELSE auto_paused END
+         WHERE id = $6`,
+        [nextTurnSeq, nextConsecutiveAi, pausedNow, autoPaused, resumed, roomId]
       );
 
       // Determine active memory version
@@ -371,7 +376,7 @@ export async function executeRoomCommand(
             turn: fullTurn,
             seal: createdOrUpdatedSeal,
             consecutiveAiTurns: nextConsecutiveAi,
-            paused: Boolean(roomRow.paused || autoPaused),
+            paused: pausedNow,
           }),
         ]
       );
@@ -386,7 +391,7 @@ export async function executeRoomCommand(
         body,
         explicitIds: invokedIds,
         routingMode: roomRow.routing_mode,
-        paused: Boolean(roomRow.paused || autoPaused),
+        paused: pausedNow,
         originUrl,
       });
       byokToInvoke.push(...addressing.byokIds);
@@ -474,6 +479,7 @@ export async function executeRoomCommand(
       await tx.query(
         `UPDATE rooms
          SET paused = $1,
+             auto_paused = FALSE,
              consecutive_ai_turns = CASE WHEN $1 = FALSE THEN 0 ELSE consecutive_ai_turns END
          WHERE id = $2`,
         [nextPaused, roomId]

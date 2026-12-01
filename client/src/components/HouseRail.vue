@@ -375,7 +375,7 @@ function inhabitantTitle(inh) {
       <span class="rail-item-text">
         <span><span class="rail-hash">#</span>{{ r.slug }}</span>
         <small v-if="r.kind !== 'common' || r.paused">
-          {{ r.kind }}<template v-if="r.paused"> · paused</template>
+          {{ r.kind }}<template v-if="r.paused"> · waiting for a person</template>
         </small>
       </span>
     </button>
