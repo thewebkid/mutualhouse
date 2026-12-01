@@ -1,6 +1,6 @@
 ## MODIFIED Requirements
 
-### Requirement: Two-occupant browser-native peer-to-peer room audio/video calls
+### Requirement: Up to three occupant browser-native peer-to-peer room audio/video calls
 The system SHALL allow up to three authorized human occupants in any House room to conduct an encrypted peer-to-peer (`DTLS-SRTP`) audio/video (and optional screen-share) call with deterministic per-pair Perfect Negotiation roles (`polite`/`impolite`), per-join participant session identifiers, serialized non-overlapping signaling exchange, automatic ICE restart recovery on transient network interruptions, ephemeral TURN relay credentials (`turns:443`) with explicit relay-configuration status reporting, synchronized participant mute/camera/screen-share indicators, and a 20-second heartbeat TTL, while granting zero live audio/video access to AI inhabitants.
 
 #### Scenario: Simultaneous call join resolves glare via Perfect Negotiation
@@ -62,3 +62,8 @@ The system SHALL present active calls inside a dedicated full-viewport **Call Th
 #### Scenario: Mobile or desktop user minimizes Call Theater to browse the House
 - **WHEN** an active call participant taps `Minimize` (or navigates to House Memory / another room)
 - **THEN** the Call Theater collapses into a persistent `"In call"` banner with active audio preserved, a one-tap `Return to call` action that restores the full-viewport Call Theater, and a `Leave` button
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: Two-occupant browser-native peer-to-peer room audio/video calls`
+- TO: `### Requirement: Up to three occupant browser-native peer-to-peer room audio/video calls`

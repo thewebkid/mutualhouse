@@ -1,6 +1,12 @@
 import { normalizeByokProvider } from '../../shared/lib/ai-hosts.js';
 import { formatHouseholdTreeMarkdown } from '../../shared/models/house.js';
-import { TAIL_TURNS, describeUnwovenGap, formatTurnAttachments, loadRoomWindow } from './room-window.js';
+import {
+  TAIL_TURNS,
+  describeUnwovenGap,
+  formatTurnAttachments,
+  formatTurnStamp,
+  loadRoomWindow,
+} from './room-window.js';
 import { decryptSecret, randomId } from './crypto.js';
 import { hydrateHouseForViewer } from './house-service.js';
 import { executeRoomCommand, recordReadReceiptInTx } from './room-commands.js';
@@ -92,7 +98,8 @@ async function invokeSingleByokInhabitant(db, { houseId, roomId, inhabitantId, o
     .map((t) => {
       const name = fullHouse.getInhabitant(t.authorId)?.name ?? t.authorId;
       const content = [t.body || '', ...formatTurnAttachments(t)].filter(Boolean).join('\n');
-      return `[#${t.seq} · ${name}]: ${content || '(empty)'}`;
+      const stamp = formatTurnStamp(t.createdAt);
+      return `[#${t.seq} · ${name}${stamp ? ` · ${stamp}` : ''}]: ${content || '(empty)'}`;
     })
     .join('\n\n');
 

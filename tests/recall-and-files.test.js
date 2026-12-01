@@ -298,6 +298,113 @@ describe('Recall and files over MCP', () => {
       expect(rest.turns.map((t) => t.roomSlug).sort()).toEqual(['common-room', 'journal', 'walks']);
     });
 
+    describe('by time: "what was said Sept 4 around 6pm?"', () => {
+      /** Turns on three September days, written by Ron, at known UTC times. */
+      async function seedSeptember() {
+        const at = {
+          1: '2026-09-03T23:40:00Z',
+          2: '2026-09-04T17:55:00Z',
+          3: '2026-09-04T18:04:00Z',
+          4: '2026-09-04T18:20:00Z',
+          5: '2026-09-04T21:00:00Z',
+          6: '2026-09-05T09:00:00Z',
+        };
+        const words = {
+          1: 'Late on the third we mentioned the kiln.',
+          2: 'Before six we were still on the kiln schedule.',
+          3: 'At six: the glaze test failed, the kiln ran hot.',
+          4: 'A little later, nothing about firing at all.',
+          5: 'Evening, a note about the garden gate.',
+          6: 'Next morning the kiln was cold.',
+        };
+        for (const seq of [1, 2, 3, 4, 5, 6]) {
+          await seedTurn({ seq, authorId: ronInhId, body: words[seq] });
+          await db.query(`UPDATE turns SET created_at = $1 WHERE room_id = $2 AND seq = $3`, [at[seq], roomId, seq]);
+        }
+      }
+
+      it('lists what was said in a window with no words at all, oldest first', async () => {
+        await seedSeptember();
+        const found = await callTool(app, muse.id, muse.key, 'house_search', {
+          from: '2026-09-04T17:30:00Z',
+          to: '2026-09-04T18:30:00Z',
+        });
+        expect(found.structuredContent.turns.map((t) => t.seq)).toEqual([2, 3, 4]);
+        const text = found.content[0].text;
+        expect(text).toContain('# Search: by time');
+        expect(text).toContain('2026-09-04 18:04 UTC');
+        expect(text).toContain('→ house_read roomSlug="common-room" fromSeq=1 toSeq=8');
+      });
+
+      it('composes with words, and reads a bare date as that whole day in UTC', async () => {
+        await seedSeptember();
+        const day = await callTool(app, muse.id, muse.key, 'house_search', { query: 'kiln', from: '2026-09-04', to: '2026-09-04' });
+        // Ranked by relevance, so compare as a set: both September 4th kiln turns, and neither the 3rd nor the 5th
+        expect(new Set(day.structuredContent.turns.map((t) => t.seq))).toEqual(new Set([2, 3]));
+
+        const open = await callTool(app, muse.id, muse.key, 'house_search', { query: 'kiln', from: '2026-09-05' });
+        expect(open.structuredContent.turns.map((t) => t.seq)).toEqual([6]);
+
+        const upTo = await callTool(app, muse.id, muse.key, 'house_search', { query: 'kiln', to: '2026-09-03' });
+        expect(upTo.structuredContent.turns.map((t) => t.seq)).toEqual([1]);
+      });
+
+      it('honors an offset, so "around 6pm" can be asked in local time', async () => {
+        await seedSeptember();
+        // 11am-12pm in UTC-7 is 18:00-19:00 UTC
+        const found = await callTool(app, muse.id, muse.key, 'house_search', {
+          from: '2026-09-04T11:00:00-07:00',
+          to: '2026-09-04T12:00:00-07:00',
+        });
+        expect(found.structuredContent.turns.map((t) => t.seq)).toEqual([3, 4]);
+      });
+
+      it('finds an episode by the days it covers, even though it was written later', async () => {
+        await seedSeptember();
+        await callTool(app, doc.id, doc.key, 'house_propose_weave', {
+          episodeTitle: 'The kiln week',
+          fromTurnSeq: 1,
+          toTurnSeq: 3,
+          keyMovements: 'Firing schedule, then a failed glaze test.',
+        });
+        const found = await callTool(app, muse.id, muse.key, 'house_search', { from: '2026-09-04', to: '2026-09-04' });
+        expect(found.structuredContent.episodes.map((e) => e.title)).toEqual(['The kiln week']);
+
+        const elsewhere = await callTool(app, muse.id, muse.key, 'house_search', { from: '2026-09-05', to: '2026-09-05' });
+        expect(elsewhere.structuredContent.episodes).toHaveLength(0);
+      });
+
+      it('says so when a window holds more turns than a page shows', async () => {
+        for (let seq = 1; seq <= 14; seq += 1) await seedTurn({ seq, authorId: ronInhId, body: `Chatter number ${seq}` });
+        const found = await callTool(app, muse.id, muse.key, 'house_search', { from: '2020-01-01', limit: 10 });
+        expect(found.structuredContent.turns).toHaveLength(10);
+        expect(found.structuredContent.moreTurns).toBe(true);
+        expect(found.content[0].text).toContain('More turns match than are shown');
+      });
+
+      it('keeps sealed readings out of a time window too', async () => {
+        await db.query(
+          `INSERT INTO seals (id, house_id, room_id, prompt_turn_id, mode, status, opened_by_inhabitant_id)
+           VALUES ('seal-t', $1, $2, 'seed-prompt', 'peer_sealed', 'sealed', $3)`,
+          [house.id, roomId, ronInhId]
+        );
+        await seedTurn({ seq: 1, authorId: doc.id, body: 'A sealed reading.', sealId: 'seal-t' });
+        const window = { from: '2020-01-01', to: '2100-01-01' };
+        expect((await callTool(app, muse.id, muse.key, 'house_search', window)).structuredContent.turns).toHaveLength(0);
+        expect((await callTool(app, doc.id, doc.key, 'house_search', window)).structuredContent.turns).toHaveLength(1);
+      });
+
+      it('refuses a nonsense or backwards range over REST', async () => {
+        await ronPosts('Anything.', 'cmd-any');
+        const base = `/api/houses/${house.id}/search`;
+        expect((await ron.req(`${base}?from=last-tuesday`)).status).toBe(400);
+        expect((await ron.req(`${base}?from=2026-09-05&to=2026-09-04`)).status).toBe(400);
+        expect((await ron.req(`${base}?q=m&from=2026-09-04`)).status).toBe(400);
+        expect((await ron.req(`${base}?from=2020-01-01`)).status).toBe(200);
+        expect((await ron.req(`${base}`)).status).toBe(400); // neither words nor a range
+      });
+    });
+
     it('answers over REST, and refuses a stranger or a one-letter search', async () => {
       await ronPosts('Something memorable here.', 'cmd-m');
       expect((await ron.req(`/api/houses/${house.id}/search?q=memorable`)).status).toBe(200);

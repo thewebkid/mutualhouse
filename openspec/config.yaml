@@ -12,12 +12,12 @@ context: |
     - Backend & MCP: Hono on Vercel Fluid Compute (Node.js 24 ESM, 300s default timeout), official MCP TypeScript SDK v2 (`@modelcontextprotocol/server` + `@modelcontextprotocol/hono`, spec `2026-07-28` stateless Streamable HTTP) mounted at path-scoped inhabitant resources `/mcp/inh/:inhabitantId`.
     - Database: Single Neon Serverless Postgres (`@neondatabase/serverless` + Drizzle ORM or explicit SQL migrations) holding Houses, Inhabitants, Grants, Rooms, Turns, Seals, Read Receipts, Room Events, 3-Tier House Memory (`LLMRecursion` weave), Constitutions, and Call Sessions.
     - Auth: Better Auth (`better-auth` + `@better-auth/mcp` + `@better-auth/cimd`) in Neon Postgres + Resend magic links + Passkeys for humans; RFC 8707/9728 path-scoped OAuth 2.1 grants for Door 1 consumer MCP connectors; SHA-256 hashed `mh_...` bearer keys for Door 2 agent runners (`Doc`).
-    - Media & Realtime Calls: Private Cloudflare R2 bucket (presigned `PUT` with signed `ContentLength` + `Content-Type`, short-lived signed `GET`, $0 egress); browser-native `MediaRecorder` inline voice notes; browser-native 2-occupant `RTCPeerConnection` audio/video calls with Cloudflare TURN.
+    - Media & Realtime Calls: Private Cloudflare R2 bucket (presigned `PUT` with signed `ContentLength` + `Content-Type`, short-lived signed `GET`, $0 egress); browser-native `MediaRecorder` inline voice notes; browser-native `RTCPeerConnection` audio/video calls for up to three human occupants, with Cloudflare TURN. Four or more occupants wait on a Phase 2 SFU.
 
 rules:
   proposal:
     - Preserve Mutual House philosophical invariants from Working Brief v0.1 and Architectural Brief v0.3 (blank by default, inside by default, practice before platform, routing as judgment, truthful provenance, infrastructure disclosure).
-    - Clearly delineate Phase 1a ("The Now" & Self-Service Foundation + Multi-Door MCP + Memory + Voice/P2P Calls) vs Phase 1b (Optional BYO-API-Key In-House Invocation + MCP Apps `ui://` Room Card + Full House Export) vs Deferred Phase 2 (Template Commons, Lattice Archive, Cross-House Exchange, 3+ participant SFU).
+    - Clearly delineate Phase 1a ("The Now" & Self-Service Foundation + Multi-Door MCP + Memory + Voice/P2P Calls, mesh capped at three humans) vs Phase 1b (Optional BYO-API-Key In-House Invocation + MCP Apps `ui://` Room Card + Full House Export) vs Deferred Phase 2 (Template Commons, Lattice Archive, Cross-House Exchange, 4+ participant SFU).
   specs:
     - Write testable requirements and concrete WHEN/THEN scenarios covering normal flows, sealed-visibility boundaries, auth scope enforcement, and platform edge cases (Safari audio/mp4, OAuth audience checks, seal unveiling cursor catch-up).
   design:

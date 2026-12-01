@@ -251,6 +251,65 @@ export function readableRooms(house, viewer) {
 
 const SEARCH_MAX = 25;
 
+/** How a bare date such as `2026-09-04` is read: a whole day, in UTC. */
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+function badRequest(message) {
+  const err = new Error(message);
+  err.status = 400;
+  return err;
+}
+
+/**
+ * Reads the optional `from` / `to` of a search into `{ from: Date|null, to: Date|null }` (`to` is
+ * exclusive), or null when neither was given.
+ *
+ * Both take an ISO 8601 date or date-time. A bare date means that whole day in UTC: `from=2026-09-04`
+ * starts at its midnight and `to=2026-09-04` runs through its last moment. A date-time with an offset
+ * (`2026-09-04T18:00:00-07:00`) is honored exactly, which is how "around 6pm" in someone's local
+ * time becomes a window the database can answer.
+ */
+export function parseSearchRange(from, to) {
+  const parse = (value, label, endOfDay) => {
+    if (value === undefined || value === null || String(value).trim() === '') return null;
+    const text = String(value).trim();
+    const date = new Date(DATE_ONLY.test(text) ? `${text}T00:00:00Z` : text);
+    if (Number.isNaN(date.getTime())) {
+      throw badRequest(`"${label}" must be an ISO date or date-time, such as 2026-09-04 or 2026-09-04T18:00:00-07:00.`);
+    }
+    if (endOfDay && DATE_ONLY.test(text)) date.setUTCDate(date.getUTCDate() + 1);
+    return date;
+  };
+  const start = parse(from, 'from', false);
+  const end = parse(to, 'to', true);
+  if (!start && !end) return null;
+  if (start && end && end <= start) throw badRequest('"to" must be after "from".');
+  return { from: start, to: end };
+}
+
+/**
+ * How many episodes the house has woven since its Living Summary was last confirmed, but only once
+ * that is worth a nudge: at least `SUMMARY_NUDGE_EPISODES` of them and no draft already waiting for
+ * a person. Returns the count, or null. Confirming stays human; this only decides whether to ask an
+ * AI that is already writing an episode to draft the summary in the same breath.
+ */
+export const SUMMARY_NUDGE_EPISODES = 5;
+
+export async function summaryNudgeFor(db, houseId) {
+  const { rows } = await db.query(
+    `SELECT
+       (SELECT COUNT(*) FROM memory_episodes
+         WHERE house_id = $1
+           AND created_at > COALESCE(
+             (SELECT MAX(confirmed_at) FROM living_summaries WHERE house_id = $1 AND status = 'confirmed'),
+             'epoch'::timestamptz)) AS episodes,
+       EXISTS (SELECT 1 FROM living_summaries WHERE house_id = $1 AND status <> 'confirmed') AS has_draft`,
+    [houseId]
+  );
+  const episodes = Number(rows[0]?.episodes ?? 0);
+  return !rows[0]?.has_draft && episodes >= SUMMARY_NUDGE_EPISODES ? episodes : null;
+}
+
 function escapeLike(text) {
   return String(text).replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
@@ -274,18 +333,32 @@ const HEADLINE_OPTS = `'MaxFragments=1, MaxWords=35, MinWords=10'`;
  * PDFs. Only rooms `viewer` may read are searched, and a turn (or a file on a turn) that an open seal
  * hides from `viewer` is left out, so search cannot show a sealed reading before it is unveiled.
  * Results carry the room and turn range so the reader can fetch the exact slice.
+ *
+ * Words and time compose. `query` finds by what was said; `from` / `to` (see `parseSearchRange`)
+ * narrow by when it was said. With a time range and no words, this lists what happened in that
+ * window, oldest first: how "what was said Sept 4 around 6pm?" is answered in a house with thousands
+ * of turns, since a date is never in the text of a turn. An episode counts as inside the range when
+ * any turn it summarizes is, so a summary written months later is still found by the day it covers.
  */
-export async function searchHouseRecordsInDb(db, { house, viewer, query, roomSlug = null, limit = 10 }) {
+export async function searchHouseRecordsInDb(db, { house, viewer, query, roomSlug = null, limit = 10, from = null, to = null }) {
   const q = String(query || '').trim().slice(0, 200);
-  if (q.length < 2) {
-    const err = new Error('Search for at least two characters.');
-    err.status = 400;
-    throw err;
+  const range = parseSearchRange(from, to);
+  if (!range && q.length < 2) {
+    throw badRequest('Search for at least two characters, or give a from/to time range.');
   }
+  if (range && q.length === 1) throw badRequest('Search for at least two characters, or leave the words out and give a time range.');
   const cap = Math.min(SEARCH_MAX, Math.max(1, Math.floor(Number(limit)) || 10));
   let rooms = readableRooms(house, viewer);
   if (roomSlug) rooms = rooms.filter((r) => r.slug === roomSlug || r.id === roomSlug);
-  const result = { query: q, episodes: [], turns: [], attachments: [] };
+  const result = {
+    query: q,
+    from: range?.from?.toISOString() ?? null,
+    to: range?.to?.toISOString() ?? null,
+    episodes: [],
+    turns: [],
+    attachments: [],
+    moreTurns: false,
+  };
   if (!rooms.length) return result;
 
   const byId = new Map(rooms.map((r) => [r.id, r]));
@@ -310,8 +383,10 @@ export async function searchHouseRecordsInDb(db, { house, viewer, query, roomSlu
       toTurnSeq: row.to_turn_seq,
       excerpt: row.excerpt,
     }));
-    result.turns = turns
-      .filter((row) => !sealedFromViewer(row, row.id))
+    const unsealed = turns.filter((row) => !sealedFromViewer(row, row.id));
+    // More than fit: say so, so a reader narrows the window instead of assuming this is everything
+    result.moreTurns = unsealed.length > cap;
+    result.turns = unsealed
       .slice(0, cap)
       .map((row) => ({
         id: row.id,
@@ -335,68 +410,129 @@ export async function searchHouseRecordsInDb(db, { house, viewer, query, roomSlu
       }));
   };
 
-  const [episodes, turns, attachments] = await Promise.all([
-    db.query(
-      `SELECT e.id, e.room_id, e.title, e.episode_date, e.from_turn_seq, e.to_turn_seq,
-              ts_headline('simple', ${EPISODE_DOC_SQL}, ${tsq}, ${HEADLINE_OPTS}) AS excerpt
-       FROM memory_episodes e
-       WHERE e.room_id = ANY($1::text[]) AND to_tsvector('simple', ${EPISODE_DOC_SQL}) @@ ${tsq}
-       ORDER BY ts_rank(to_tsvector('simple', ${EPISODE_DOC_SQL}), ${tsq}) DESC, e.created_at DESC
-       LIMIT $3`,
-      [roomIds, q, fetchCap]
-    ),
-    db.query(
-      `SELECT t.id, t.seq, t.room_id, t.author_id, t.seal_id, t.created_at,
-              ts_headline('simple', COALESCE(t.body, ''), ${tsq}, ${HEADLINE_OPTS}) AS excerpt
-       FROM turns t
-       WHERE t.room_id = ANY($1::text[]) AND to_tsvector('simple', COALESCE(t.body, '')) @@ ${tsq}
-       ORDER BY ts_rank(to_tsvector('simple', COALESCE(t.body, '')), ${tsq}) DESC, t.created_at DESC
-       LIMIT $3`,
-      [roomIds, q, fetchCap]
-    ),
-    db.query(
-      `SELECT a.id, a.room_id, a.kind, a.file_name, a.turn_id, a.page_count, t.seq AS turn_seq, t.seal_id, t.author_id,
-              ts_headline('simple', ${ATTACHMENT_DOC_SQL}, ${tsq}, ${HEADLINE_OPTS}) AS excerpt
-       FROM attachments a JOIN turns t ON t.id = a.turn_id
-       WHERE a.room_id = ANY($1::text[]) AND a.status = 'committed'
-         AND to_tsvector('simple', ${ATTACHMENT_DOC_SQL}) @@ ${tsq}
-       ORDER BY ts_rank(to_tsvector('simple', ${ATTACHMENT_DOC_SQL}), ${tsq}) DESC, a.created_at DESC
-       LIMIT $3`,
-      [roomIds, q, fetchCap]
-    ),
-  ]);
-  collect({ episodes: episodes.rows, turns: turns.rows, attachments: attachments.rows });
+  // The time range, as SQL appended to a query whose own parameters end at `$(firstParam - 1)`.
+  // A turn is in range by its own time; an attachment by the turn that carries it; an episode when
+  // any turn it summarizes is (a summary written months later still belongs to the day it covers).
+  const inRange = (column, firstParam) => {
+    const params = [];
+    let sql = '';
+    if (range?.from) {
+      params.push(range.from.toISOString());
+      sql += ` AND ${column} >= $${firstParam + params.length - 1}::timestamptz`;
+    }
+    if (range?.to) {
+      params.push(range.to.toISOString());
+      sql += ` AND ${column} < $${firstParam + params.length - 1}::timestamptz`;
+    }
+    return { sql, params };
+  };
+  const episodeInRange = (firstParam) => {
+    if (!range) return { sql: '', params: [] };
+    const turnRange = inRange('rt.created_at', firstParam);
+    return {
+      sql: ` AND EXISTS (SELECT 1 FROM turns rt WHERE rt.room_id = e.room_id AND rt.seq BETWEEN e.from_turn_seq AND e.to_turn_seq${turnRange.sql})`,
+      params: turnRange.params,
+    };
+  };
 
-  // Text search matches whole words. A name, a fragment, or a language written without spaces needs a substring match.
-  if (!result.episodes.length && !result.turns.length && !result.attachments.length) {
-    const like = `%${escapeLike(q)}%`;
-    const [e2, t2, a2] = await Promise.all([
+  if (q.length >= 2) {
+    // By words (and, if given, a time range)
+    const er = episodeInRange(4);
+    const tr = inRange('t.created_at', 4);
+    const [episodes, turns, attachments] = await Promise.all([
       db.query(
-        `SELECT e.id, e.room_id, e.title, e.episode_date, e.from_turn_seq, e.to_turn_seq, ${EPISODE_DOC_SQL} AS excerpt
+        `SELECT e.id, e.room_id, e.title, e.episode_date, e.from_turn_seq, e.to_turn_seq,
+                ts_headline('simple', ${EPISODE_DOC_SQL}, ${tsq}, ${HEADLINE_OPTS}) AS excerpt
          FROM memory_episodes e
-         WHERE e.room_id = ANY($1::text[]) AND (${EPISODE_DOC_SQL}) ILIKE $2 ESCAPE '\\'
-         ORDER BY e.created_at DESC LIMIT $3`,
-        [roomIds, like, fetchCap]
+         WHERE e.room_id = ANY($1::text[]) AND to_tsvector('simple', ${EPISODE_DOC_SQL}) @@ ${tsq}${er.sql}
+         ORDER BY ts_rank(to_tsvector('simple', ${EPISODE_DOC_SQL}), ${tsq}) DESC, e.created_at DESC
+         LIMIT $3`,
+        [roomIds, q, fetchCap, ...er.params]
       ),
       db.query(
-        `SELECT t.id, t.seq, t.room_id, t.author_id, t.seal_id, t.created_at, COALESCE(t.body, '') AS excerpt
+        `SELECT t.id, t.seq, t.room_id, t.author_id, t.seal_id, t.created_at,
+                ts_headline('simple', COALESCE(t.body, ''), ${tsq}, ${HEADLINE_OPTS}) AS excerpt
          FROM turns t
-         WHERE t.room_id = ANY($1::text[]) AND t.body ILIKE $2 ESCAPE '\\'
-         ORDER BY t.created_at DESC LIMIT $3`,
-        [roomIds, like, fetchCap]
+         WHERE t.room_id = ANY($1::text[]) AND to_tsvector('simple', COALESCE(t.body, '')) @@ ${tsq}${tr.sql}
+         ORDER BY ts_rank(to_tsvector('simple', COALESCE(t.body, '')), ${tsq}) DESC, t.created_at DESC
+         LIMIT $3`,
+        [roomIds, q, fetchCap, ...tr.params]
       ),
       db.query(
         `SELECT a.id, a.room_id, a.kind, a.file_name, a.turn_id, a.page_count, t.seq AS turn_seq, t.seal_id, t.author_id,
-                ${ATTACHMENT_DOC_SQL} AS excerpt
+                ts_headline('simple', ${ATTACHMENT_DOC_SQL}, ${tsq}, ${HEADLINE_OPTS}) AS excerpt
          FROM attachments a JOIN turns t ON t.id = a.turn_id
-         WHERE a.room_id = ANY($1::text[]) AND a.status = 'committed' AND (${ATTACHMENT_DOC_SQL}) ILIKE $2 ESCAPE '\\'
-         ORDER BY a.created_at DESC LIMIT $3`,
-        [roomIds, like, fetchCap]
+         WHERE a.room_id = ANY($1::text[]) AND a.status = 'committed'
+           AND to_tsvector('simple', ${ATTACHMENT_DOC_SQL}) @@ ${tsq}${tr.sql}
+         ORDER BY ts_rank(to_tsvector('simple', ${ATTACHMENT_DOC_SQL}), ${tsq}) DESC, a.created_at DESC
+         LIMIT $3`,
+        [roomIds, q, fetchCap, ...tr.params]
       ),
     ]);
-    const trim = (rows) => rows.map((row) => ({ ...row, excerpt: excerptAround(row.excerpt, q) }));
-    collect({ episodes: trim(e2.rows), turns: trim(t2.rows), attachments: trim(a2.rows) });
+    collect({ episodes: episodes.rows, turns: turns.rows, attachments: attachments.rows });
+
+    // Text search matches whole words. A name, a fragment, or a language written without spaces needs a substring match.
+    if (!result.episodes.length && !result.turns.length && !result.attachments.length) {
+      const like = `%${escapeLike(q)}%`;
+      const [e2, t2, a2] = await Promise.all([
+        db.query(
+          `SELECT e.id, e.room_id, e.title, e.episode_date, e.from_turn_seq, e.to_turn_seq, ${EPISODE_DOC_SQL} AS excerpt
+           FROM memory_episodes e
+           WHERE e.room_id = ANY($1::text[]) AND (${EPISODE_DOC_SQL}) ILIKE $2 ESCAPE '\\'${er.sql}
+           ORDER BY e.created_at DESC LIMIT $3`,
+          [roomIds, like, fetchCap, ...er.params]
+        ),
+        db.query(
+          `SELECT t.id, t.seq, t.room_id, t.author_id, t.seal_id, t.created_at, COALESCE(t.body, '') AS excerpt
+           FROM turns t
+           WHERE t.room_id = ANY($1::text[]) AND t.body ILIKE $2 ESCAPE '\\'${tr.sql}
+           ORDER BY t.created_at DESC LIMIT $3`,
+          [roomIds, like, fetchCap, ...tr.params]
+        ),
+        db.query(
+          `SELECT a.id, a.room_id, a.kind, a.file_name, a.turn_id, a.page_count, t.seq AS turn_seq, t.seal_id, t.author_id,
+                  ${ATTACHMENT_DOC_SQL} AS excerpt
+           FROM attachments a JOIN turns t ON t.id = a.turn_id
+           WHERE a.room_id = ANY($1::text[]) AND a.status = 'committed' AND (${ATTACHMENT_DOC_SQL}) ILIKE $2 ESCAPE '\\'${tr.sql}
+           ORDER BY a.created_at DESC LIMIT $3`,
+          [roomIds, like, fetchCap, ...tr.params]
+        ),
+      ]);
+      const trim = (rows) => rows.map((row) => ({ ...row, excerpt: excerptAround(row.excerpt, q) }));
+      collect({ episodes: trim(e2.rows), turns: trim(t2.rows), attachments: trim(a2.rows) });
+    }
+    return result;
   }
+
+  // By time alone: what happened in the window, oldest first
+  const er = episodeInRange(3);
+  const tr = inRange('t.created_at', 3);
+  const [episodes, turns, attachments] = await Promise.all([
+    db.query(
+      `SELECT e.id, e.room_id, e.title, e.episode_date, e.from_turn_seq, e.to_turn_seq,
+              LEFT(COALESCE(e.key_movements, ''), 240) AS excerpt
+       FROM memory_episodes e
+       WHERE e.room_id = ANY($1::text[])${er.sql}
+       ORDER BY e.created_at ASC LIMIT $2`,
+      [roomIds, fetchCap, ...er.params]
+    ),
+    db.query(
+      `SELECT t.id, t.seq, t.room_id, t.author_id, t.seal_id, t.created_at, LEFT(COALESCE(t.body, ''), 240) AS excerpt
+       FROM turns t
+       WHERE t.room_id = ANY($1::text[])${tr.sql}
+       ORDER BY t.created_at ASC, t.seq ASC LIMIT $2`,
+      [roomIds, fetchCap, ...tr.params]
+    ),
+    db.query(
+      `SELECT a.id, a.room_id, a.kind, a.file_name, a.turn_id, a.page_count, t.seq AS turn_seq, t.seal_id, t.author_id,
+              LEFT(COALESCE(a.transcript_text, ''), 240) AS excerpt
+       FROM attachments a JOIN turns t ON t.id = a.turn_id
+       WHERE a.room_id = ANY($1::text[]) AND a.status = 'committed'${tr.sql}
+       ORDER BY t.created_at ASC LIMIT $2`,
+      [roomIds, fetchCap, ...tr.params]
+    ),
+  ]);
+  collect({ episodes: episodes.rows, turns: turns.rows, attachments: attachments.rows });
   return result;
 }
 

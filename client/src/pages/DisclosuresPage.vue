@@ -150,7 +150,7 @@ const providers = [
             <h2>Calls and voice notes</h2>
             <div class="prose">
               <p>
-                Room calls are browser-to-browser, encrypted in transit (DTLS-SRTP) between at most two human
+                Room calls are browser-to-browser, encrypted in transit (DTLS-SRTP) between at most three human
                 inhabitants. A relay may carry the encrypted stream when networks require it. Calls are not recorded,
                 and AI inhabitants cannot hear or join room calls.
               </p>

@@ -9,6 +9,7 @@ import {
   Constitution,
 } from '@shared/models/index.js';
 import { api } from '../api.js';
+import { PAGE_TURNS, RESTING_TURNS, overflowAfter } from '../timeline-buffer.js';
 import { globalState, getActiveRoom, showError, showNotice } from '../state.js';
 
 let _pollAbort = null;
@@ -304,20 +305,124 @@ export function applyRoomEvents(room, events = []) {
   }
 }
 
-const EARLIER_TURNS_PAGE = 50;
+// =============================================================================
+// ROOM WINDOW (buffering history in either direction; numbers live in timeline-buffer.js)
+// =============================================================================
+
+// One window change at a time per room. Two timelines can show the same Room (the stage and the call
+// drawer), and a reader dragging the scrollbar fires requests faster than pages arrive; sharing the
+// in-flight promise means they all wait on one fetch instead of stacking duplicates. (Pacing between
+// pages is the timeline's job; see COOLDOWN_MS in timeline-buffer.js.)
+const _windowLoads = new Map();
+const _timelineViews = new Map();
+
+function singleFlight(room, kind, run) {
+  const key = `${room.id}:${kind}`;
+  if (_windowLoads.has(key)) return _windowLoads.get(key);
+  const p = (async () => {
+    try {
+      return await run();
+    } finally {
+      _windowLoads.delete(key);
+    }
+  })();
+  _windowLoads.set(key, p);
+  return p;
+}
 
 /**
  * A room loads its recent turns only. This brings in the page of turns just before the oldest one
- * held here (and the receipts they carry), in place, without disturbing what is already loaded.
- * Returns false once there is nothing earlier.
+ * held here (and the receipts they carry), in place, without disturbing what is already loaded. If
+ * that pushes the window past `MAX_TURNS`, the newest turns are let go (the window is then parked
+ * in history until the reader pages forward or jumps to the latest).
+ * Returns the number of turns added.
  */
-export async function loadEarlierTurns(room) {
-  if (!room?.hasEarlierTurns) return false;
-  const first = room.turns[0].seq;
-  const res = await api.getRoomTurns(room.id, { toSeq: first - 1, limit: EARLIER_TURNS_PAGE });
-  for (const r of res?.receipts ?? []) room.upsertReceipt(r);
-  for (const t of res?.turns ?? []) room.upsertTurn(t);
-  return Boolean(res?.window?.hasEarlier);
+export function loadEarlierTurns(room) {
+  if (!room?.hasEarlierTurns) return Promise.resolve(0);
+  return singleFlight(room, 'earlier', async () => {
+    if (!room.hasEarlierTurns) return 0;
+    const first = room.turns[0].seq;
+    const res = await api.getRoomTurns(room.id, { toSeq: first - 1, limit: PAGE_TURNS });
+    for (const r of res?.receipts ?? []) room.upsertReceipt(r);
+    const incoming = res?.turns ?? [];
+    for (const t of incoming) room.upsertTurn(t, { force: true });
+    room.trimNewest(overflowAfter(room.turns.length));
+    return incoming.length;
+  });
+}
+
+/**
+ * The other direction: while the window is parked in history, bring in the page of turns just after
+ * the newest one held here, dropping the oldest if the window would pass `MAX_TURNS`. When it reaches
+ * the live tail the window is re-attached and live turns flow in again.
+ * Returns the number of turns added.
+ */
+export function loadLaterTurns(room) {
+  if (!room?.hasLaterTurns) return Promise.resolve(0);
+  return singleFlight(room, 'later', async () => {
+    if (!room.hasLaterTurns) return 0;
+    let added = 0;
+    let from = room.lastLoadedSeq + 1;
+    // A page can come back with every turn hidden by an open seal; keep going until something shows
+    // or the tail is reached, using the server's window rather than only the turns we could display.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const res = await api.getRoomTurns(room.id, { fromSeq: from, limit: PAGE_TURNS });
+      for (const r of res?.receipts ?? []) room.upsertReceipt(r);
+      const incoming = res?.turns ?? [];
+      for (const t of incoming) room.upsertTurn(t, { force: true });
+      added += incoming.length;
+      if (!res?.window?.hasLater) {
+        room.reattachToTail();
+        break;
+      }
+      if (incoming.length) break;
+      from = Math.max(from, Number(res?.window?.toSeq || from)) + 1;
+    }
+    room.trimOldest(overflowAfter(room.turns.length));
+    return added;
+  });
+}
+
+/**
+ * Puts the window back on the room's latest turns. Used by the "Jump to latest" bar, before the
+ * reader posts, and when a room is opened again after being left parked in history.
+ */
+export function jumpToLatestTurns(room) {
+  if (!room) return Promise.resolve(false);
+  return singleFlight(room, 'latest', async () => {
+    const res = await api.getRoomTurns(room.id, { limit: PAGE_TURNS * 2 });
+    for (const r of res?.receipts ?? []) room.upsertReceipt(r);
+    room.replaceWithLatest(res?.turns ?? []);
+    return true;
+  });
+}
+
+/**
+ * A timeline is showing `room`. Returns a release function. The first timeline to open a room starts
+ * it from a clean, bounded window: parked-in-history rooms return to the latest turns, and a window
+ * that grew while the room was open before is cut back to what a fresh load would hold. A second view
+ * of the same room (the call drawer) leaves the first one's window alone.
+ */
+export async function openRoomWindow(room) {
+  if (!room) return () => {};
+  const views = (_timelineViews.get(room.id) ?? 0) + 1;
+  _timelineViews.set(room.id, views);
+  if (views === 1) {
+    try {
+      if (room.detachedFromTail) await jumpToLatestTurns(room);
+      else room.trimOldest(room.turns.length - RESTING_TURNS);
+    } catch {
+      // Opening still works on whatever is loaded; the reader can use "Jump to latest"
+    }
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (_timelineViews.get(room.id) ?? 1) - 1;
+    if (left <= 0) _timelineViews.delete(room.id);
+    else _timelineViews.set(room.id, left);
+  };
 }
 
 export function startRoomPolling(roomId) {
@@ -380,6 +485,17 @@ export async function postRoomTurn({
   const house = globalState.activeHouse;
   const room = getActiveRoom();
   if (!house || !room) return null;
+
+  // Speaking from a window parked in history would leave the reader's own turn off the end of it,
+  // so come back to the live tail first
+  if (room.detachedFromTail) {
+    try {
+      await jumpToLatestTurns(room);
+    } catch (err) {
+      showError(err.message || 'Could not return to the latest turns.');
+      throw err;
+    }
+  }
 
   const commandId = makeCommandId();
   const viewer = house.viewer;

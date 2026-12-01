@@ -103,11 +103,46 @@ li.rail-item {
   }
 }
 
-// Older turns of a room, a page at a time, above the first one loaded
-.load-earlier {
+// While a room's window is parked in earlier history the live tail is not on screen. One calm way back,
+// stuck to the bottom of the timeline. It names where you are and never counts what you missed.
+.jump-latest {
+  position: sticky;
+  bottom: var(--space-3);
+  z-index: 2;
   display: flex;
   justify-content: center;
-  padding: var(--space-3) var(--leaf-pad, var(--space-4)) 0;
+  padding: 0 var(--leaf-pad, var(--space-4));
+  pointer-events: none; // only the button itself takes clicks, never the empty space beside it
+}
+
+.jump-latest-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  box-shadow: 0 2px 0 var(--border), 0 8px 24px var(--shadow);
+  cursor: pointer;
+
+  strong {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+
+  &:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  &:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
 }
 
 .rail-subheading {
