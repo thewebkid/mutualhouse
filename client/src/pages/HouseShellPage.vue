@@ -7,6 +7,7 @@ import { leaveActiveRoomCall } from '../lib/webrtc-peer.js';
 import AppIcon from '../components/AppIcon.vue';
 import HouseRail from '../components/HouseRail.vue';
 import RoomHeader from '../components/RoomHeader.vue';
+import RoomControls from '../components/RoomControls.vue';
 import CallStage from '../components/CallStage.vue';
 import CallBar from '../components/CallBar.vue';
 import SealControls from '../components/SealControls.vue';
@@ -38,6 +39,12 @@ const topbarTitle = computed(() => {
   if (view.value !== 'room') return VIEW_TITLES[view.value];
   return room.value ? room.value.name : house.value?.name ?? '';
 });
+
+// A room that has stopped to wait for a person says so on the topbar, since the phone has no room strip
+const inRoomView = computed(() => view.value === 'room' && Boolean(room.value));
+const topbarSubtitle = computed(() =>
+  inRoomView.value && room.value.paused ? 'The AIs are waiting for you' : house.value?.name ?? ''
+);
 
 async function load(slug, roomSlug) {
   if (!slug) return;
@@ -106,10 +113,11 @@ function openQuickMemory() {
       </button>
       <div class="topbar-title">
         <strong>{{ topbarTitle }}</strong>
-        <span v-if="house">{{ house.name }}</span>
+        <span v-if="house">{{ topbarSubtitle }}</span>
       </div>
+      <RoomControls v-if="house && inRoomView" compact :house="house" :room="room" />
       <button
-        v-if="house"
+        v-else-if="house"
         type="button"
         class="icon-btn"
         :class="{ 'is-active': ui.inspectorTab === 'memory' }"

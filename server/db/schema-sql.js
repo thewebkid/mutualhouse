@@ -479,6 +479,31 @@ ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_from_seq INTEGER;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_to_seq INTEGER;
 ALTER TABLE rooms ADD COLUMN IF NOT EXISTS weave_lease_expires_at TIMESTAMPTZ;
 
+-- Rooms run on authorized_auto: every turn is offered to the AIs, up to a cap of consecutive AI turns.
+-- When the cap is reached the room pauses itself ("auto_paused") and a person's next turn resumes it.
+-- A pause someone set on purpose (room.pause) is not auto_paused and stays until it is lifted.
+ALTER TABLE rooms ALTER COLUMN routing_mode SET DEFAULT 'authorized_auto';
+-- One time only (it runs when the column is first added), so a later choice is never overwritten:
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns WHERE table_name = 'rooms' AND column_name = 'auto_paused'
+  ) THEN
+    ALTER TABLE rooms ADD COLUMN auto_paused BOOLEAN NOT NULL DEFAULT FALSE;
+    -- Rooms nobody ever re-routed move to auto; a routing choice someone made is left alone.
+    UPDATE rooms
+    SET routing_mode = 'authorized_auto'
+    WHERE routing_mode = 'assisted'
+      AND NOT EXISTS (
+        SELECT 1 FROM room_events e WHERE e.room_id = rooms.id AND e.type = 'room.updated' AND e.payload ? 'routingMode'
+      );
+    -- The room screen no longer has a Pause button, so a room paused until now would have no way
+    -- back. Treat every one as stopped-and-waiting: the next person to speak resumes it.
+    UPDATE rooms SET auto_paused = TRUE WHERE paused;
+  END IF;
+END
+$$;
+
 -- Receipts describe the window an inhabitant was shown, not the whole room.
 ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS window_from_seq INTEGER;
 ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS window_to_seq INTEGER;

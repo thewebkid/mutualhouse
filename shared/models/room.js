@@ -39,7 +39,7 @@ export class Room {
   isRoom = true;
   house = null;
   kind = 'common';
-  routingMode = ROUTING_MODES.ASSISTED;
+  routingMode = ROUTING_MODES.AUTHORIZED_AUTO;
   paused = false;
   autoTurnCap = 3;
   consecutiveAiTurns = 0;
@@ -56,7 +56,7 @@ export class Room {
     this.house = house;
     buildInstanceFromDef(this, def);
     this.kind = def.kind ?? 'common';
-    this.routingMode = def.routingMode ?? ROUTING_MODES.ASSISTED;
+    this.routingMode = def.routingMode ?? ROUTING_MODES.AUTHORIZED_AUTO;
     this.paused = Boolean(def.paused);
     this.autoTurnCap = def.autoTurnCap ?? 3;
     this.consecutiveAiTurns = def.consecutiveAiTurns ?? 0;
