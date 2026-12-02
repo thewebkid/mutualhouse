@@ -1,4 +1,5 @@
 export * from '../lib/model-util.js';
+export * from '../lib/starter-kits.js';
 export * from './inhabitant.js';
 export * from './seal.js';
 export * from './turn.js';

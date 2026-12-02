@@ -28,6 +28,16 @@ export const globalState = reactive({
     replyingToTurnId: null,
     newlyMintedKey: null, // shown once after minting mh_... key
     devMagicLinkUrl: null, // surfaced in local dev when RESEND_API_KEY is unset
+
+    // Warm onboarding: the in-house walkthrough and the doorways that reach into other components
+    onboardingOpen: false,
+    onboardingStep: 1,
+    selectedStarterKitId: 'blank',
+    welcomeAiOpen: false, // the one WelcomeAiModal lives in HouseRail; anything can open it
+    welcomeAiTarget: null, // an existing AI to reconnect, or null to welcome a new one
+    composerDraft: '', // text a starter button hands to the turn composer
+    composerDraftNonce: 0, // bumps on every hand-off so the same text can be sent twice
+    housekeepingTab: 'house', // 'house' | 'ai' | 'humans' | 'sovereignty'
   },
 
   // Inline Peripatetic Voice Recorder state
@@ -98,6 +108,44 @@ export function getActiveRoom() {
     globalState.activeHouse.activeRooms[0] ??
     null
   );
+}
+
+/** Open the (single) Welcome an AI modal from anywhere, optionally for an AI that already lives here. */
+export function openWelcomeAiModal(inhabitant = null) {
+  globalState.ui.mobileNavOpen = false;
+  globalState.ui.welcomeAiTarget = inhabitant;
+  globalState.ui.welcomeAiOpen = true;
+}
+
+/** Open the in-house walkthrough, optionally starting from a chosen starter kit and step. */
+export function openHouseOnboarding(kitId = null, step = 1) {
+  const ui = globalState.ui;
+  if (kitId) ui.selectedStarterKitId = kitId;
+  ui.onboardingStep = step;
+  ui.mobileNavOpen = false;
+  ui.onboardingOpen = true;
+}
+
+export function closeHouseOnboarding() {
+  globalState.ui.onboardingOpen = false;
+}
+
+/** Hand some words to the turn composer and bring the person back to the room. */
+export function prefillRoomComposer(text) {
+  const ui = globalState.ui;
+  ui.onboardingOpen = false;
+  ui.activeHouseView = 'room';
+  ui.composerDraft = String(text ?? '');
+  ui.composerDraftNonce += 1;
+}
+
+/** Open a Housekeeping tab (the rail's Housekeeping view) directly. */
+export function openHousekeeping(tab = 'house') {
+  const ui = globalState.ui;
+  ui.housekeepingTab = tab;
+  ui.onboardingOpen = false;
+  ui.activeHouseView = 'housekeeping';
+  ui.mobileNavOpen = false;
 }
 
 export function showNotice(msg, ms = 4500) {

@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue';
-import { RouterLink, useRoute } from 'vue-router';
-import { globalState, getActiveRoom } from '../lib/state.js';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { isStarterKitId } from '@shared/lib/starter-kits.js';
+import { globalState, getActiveRoom, openHouseOnboarding } from '../lib/state.js';
 import { openHouseBySlug, selectRoom, stopRoomPolling } from '../lib/mut/house-orchestration.js';
 import { leaveActiveRoomCall } from '../lib/webrtc-peer.js';
 import AppIcon from '../components/AppIcon.vue';
@@ -17,8 +18,10 @@ import ReceiptDrawer from '../components/ReceiptDrawer.vue';
 import HouseMemoryView from '../components/HouseMemoryView.vue';
 import ConstitutionView from '../components/ConstitutionView.vue';
 import HousekeepingView from '../components/HousekeepingView.vue';
+import HouseOnboardingWizard from '../components/HouseOnboardingWizard.vue';
 
 const route = useRoute();
+const router = useRouter();
 const ui = globalState.ui;
 
 const house = computed(() => {
@@ -36,12 +39,13 @@ const VIEW_TITLES = {
 };
 
 const topbarTitle = computed(() => {
+  if (ui.onboardingOpen) return 'House guide';
   if (view.value !== 'room') return VIEW_TITLES[view.value];
   return room.value ? room.value.name : house.value?.name ?? '';
 });
 
 // A room that has stopped to wait for a person says so on the topbar, since the phone has no room strip
-const inRoomView = computed(() => view.value === 'room' && Boolean(room.value));
+const inRoomView = computed(() => view.value === 'room' && Boolean(room.value) && !ui.onboardingOpen);
 const topbarSubtitle = computed(() =>
   inRoomView.value && room.value.paused ? 'The AIs are waiting for you' : house.value?.name ?? ''
 );
@@ -57,12 +61,28 @@ async function load(slug, roomSlug) {
   }
 }
 
-onMounted(() => load(route.params.slug, route.params.roomSlug));
+// Arriving from the formation page (?welcome=1) opens the walkthrough once the house is in hand.
+// The marker is removed from the address right away so a refresh does not start it over.
+function consumeWelcomeQuery() {
+  if (route.query.welcome !== '1' || !house.value) return;
+  const kit = typeof route.query.kit === 'string' && isStarterKitId(route.query.kit) ? route.query.kit : null;
+  openHouseOnboarding(kit, 1);
+  const { welcome, kit: _kit, ...rest } = route.query;
+  router.replace({ query: rest });
+}
+
+onMounted(async () => {
+  await load(route.params.slug, route.params.roomSlug);
+  consumeWelcomeQuery();
+});
 
 watch(
   () => route.params.slug,
   (slug, prev) => {
-    if (slug && slug !== prev) load(slug, route.params.roomSlug);
+    if (slug && slug !== prev) {
+      ui.onboardingOpen = false;
+      load(slug, route.params.roomSlug);
+    }
   }
 );
 
@@ -88,6 +108,7 @@ onMounted(() => window.addEventListener('keydown', onKeydown));
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown);
+  ui.onboardingOpen = false;
   stopRoomPolling();
   if (globalState.call.status !== 'idle') leaveActiveRoomCall();
   closeOverlays();
@@ -145,6 +166,13 @@ function openQuickMemory() {
         <div v-else class="stack">
           <p class="serif-line">This house couldn't be opened.</p>
           <RouterLink to="/houses" class="btn">Your houses</RouterLink>
+        </div>
+      </div>
+
+      <!-- The walkthrough takes the stage when asked for; closing it returns to whatever was open -->
+      <div v-else-if="ui.onboardingOpen" class="stage-scroll">
+        <div class="view-body leaf">
+          <HouseOnboardingWizard :house="house" />
         </div>
       </div>
 

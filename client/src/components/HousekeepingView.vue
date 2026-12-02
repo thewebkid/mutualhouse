@@ -28,7 +28,13 @@ const TABS = [
   { id: 'sovereignty', label: 'Export & security' },
 ];
 
-const tab = ref('house');
+const tab = ref(TABS.some((t) => t.id === ui.housekeepingTab) ? ui.housekeepingTab : 'house');
+watch(
+  () => ui.housekeepingTab,
+  (next) => {
+    if (TABS.some((t) => t.id === next)) tab.value = next;
+  }
+);
 const busy = ref('');
 
 const viewer = computed(() => props.house.viewer);

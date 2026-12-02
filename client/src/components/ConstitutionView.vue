@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { showError } from '../lib/state.js';
 import { renderMarkdown, formatShortDate } from '../lib/markdown.js';
 import { proposeHouseConstitution, ratifyHouseConstitution } from '../lib/mut/house-orchestration.js';
+import { SMALL_CONSTITUTION_TITLE, buildSmallConstitutionMarkdown } from '@shared/lib/starter-kits.js';
 import AppIcon from './AppIcon.vue';
 
 const props = defineProps({
@@ -42,6 +43,21 @@ const preview = ref(false);
 function openPropose() {
   const base = draft.value ?? active.value;
   form.value = { title: base?.title ?? 'House Constitution', body: base?.body ?? '' };
+  preview.value = false;
+  tab.value = 'propose';
+}
+
+// With nothing ratified or proposed yet, the house may start from Locality 0001's offering: a gift to edit
+const canOfferSmallConstitution = computed(() => !active.value && !draft.value);
+
+function openSmallConstitution() {
+  form.value = {
+    title: SMALL_CONSTITUTION_TITLE,
+    body: buildSmallConstitutionMarkdown({
+      founderName: viewer.value?.isHuman ? viewer.value.name : '',
+      aiNames: props.house.aiInhabitants.map((a) => a.name),
+    }),
+  };
   preview.value = false;
   tab.value = 'propose';
 }
@@ -164,9 +180,27 @@ const diffStats = computed(() => ({
       </template>
       <div v-else class="empty">
         <p class="serif-line">Blank by default.</p>
-        <p class="meta">The house writes its constitution when it is ready — or never. Nothing is inherited.</p>
+        <p class="meta">
+          The house writes its constitution when it is ready — or never. Nothing is inherited. If it helps to begin
+          from something, Locality 0001 offers “A Small Constitution”: take it, change any line, or write your own.
+        </p>
         <div class="section-foot">
-          <button type="button" class="btn btn--primary" @click="openPropose">Propose a first draft</button>
+          <button
+            v-if="canOfferSmallConstitution"
+            type="button"
+            class="btn btn--primary"
+            @click="openSmallConstitution"
+          >
+            Start from “A Small Constitution”
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :class="{ 'btn--primary': !canOfferSmallConstitution }"
+            @click="openPropose"
+          >
+            Write our own
+          </button>
         </div>
       </div>
     </section>
