@@ -21,8 +21,10 @@ import {
   createHouseInvitation,
   proposeAndRatifyHouseConstitution,
 } from '../lib/mut/house-orchestration.js';
+import { GROUP_MENTION_OPTIONS } from '@shared/lib/mentions.js';
 import AppIcon from './AppIcon.vue';
 import CopyButton from './CopyButton.vue';
+import RichMarkdownEditor from './RichMarkdownEditor.vue';
 
 const props = defineProps({
   house: { type: Object, required: true },
@@ -320,8 +322,16 @@ const STEP_LABELS = ['Where you begin', 'How you belong', 'How the house remembe
         </div>
 
         <div v-if="constitutionChoice === 'small'" class="field">
-          <label class="field-label" for="ob-small">Your copy, in your hands</label>
-          <textarea id="ob-small" v-model="smallBody" class="field-control field-control--serif" rows="16" :disabled="!canRatify"></textarea>
+          <p id="ob-small-label" class="field-label">Your copy, in your hands</p>
+          <RichMarkdownEditor
+            v-model="smallBody"
+            mode="document"
+            input-id="ob-small"
+            aria-label="Your copy of A Small Constitution"
+            :rows="16"
+            :disabled="!canRatify"
+            :mentions="false"
+          />
           <p class="field-hint">
             The line about who may become lyrical, brief or procedural is an example from Locality 0001. Put your own
             household there, or take it out.
@@ -333,8 +343,18 @@ const STEP_LABELS = ['Where you begin', 'How you belong', 'How the house remembe
             <input id="ob-own-title" v-model="ownTitle" class="field-control" type="text" :disabled="!canRatify" />
           </div>
           <div class="field">
-            <label class="field-label" for="ob-own">Your agreement</label>
-            <textarea id="ob-own" v-model="ownBody" class="field-control field-control--serif" rows="10" :disabled="!canRatify" placeholder="How this house lives together: belonging, consent, how memory is kept, how anyone may leave…"></textarea>
+            <p id="ob-own-label" class="field-label">Your agreement</p>
+            <RichMarkdownEditor
+              v-model="ownBody"
+              mode="document"
+              input-id="ob-own"
+              aria-label="Your agreement"
+              placeholder="How this house lives together: belonging, consent, how memory is kept, how anyone may leave…"
+              :rows="10"
+              :disabled="!canRatify"
+              :mentions="false"
+            />
+            <p class="field-hint">Write it the way you would write a letter. Headings, bold and lists are in the bar above, and you can paste Markdown from anywhere.</p>
           </div>
         </div>
         <p v-if="constitutionChoice !== 'blank' && canRatify" class="field-hint">
@@ -417,6 +437,26 @@ const STEP_LABELS = ['Where you begin', 'How you belong', 'How the house remembe
         </div>
       </div>
 
+      <div class="panel panel--sunken stack stack--tight" aria-labelledby="ob-calling">
+        <p id="ob-calling" class="label">Calling people and AIs in a room</p>
+        <p class="meta">
+          Type <code>@</code> in the message box and pick a name to call that person or AI. Three short words call a
+          whole group:
+        </p>
+        <ul class="list-plain stack stack--tight calling-list">
+          <li v-for="g in GROUP_MENTION_OPTIONS" :key="g.token">
+            <span class="mention-pill">@{{ g.token }}</span>
+            <span class="meta">{{ g.hint }}</span>
+          </li>
+        </ul>
+        <p class="field-hint">
+          All three call every AI in the house, and <code>@all</code> and <code>@here</code> are read by the people too.
+          A called AI shows <em>waking…</em> beside its name in the left rail until it answers. The bell next to its name
+          wakes it without a message. Because these words belong to the room, no one in the house can be named
+          <code>all</code>, <code>here</code> or <code>ai</code>.
+        </p>
+      </div>
+
       <div class="stack stack--tight">
         <p class="label">Or begin with some first words</p>
         <p class="field-hint">Pick one to place it in the Common Room's composer. You can edit it before it goes anywhere.</p>
@@ -470,6 +510,12 @@ const STEP_LABELS = ['Where you begin', 'How you belong', 'How the house remembe
       background: var(--primary);
     }
   }
+}
+
+.calling-list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
 }
 
 .memory-loop {

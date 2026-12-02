@@ -4,7 +4,13 @@ import { RouterLink, useRouter } from 'vue-router';
 import { slugify } from '@shared/lib/model-util.js';
 import { canConfigureAi, canInviteAi, canModerateAiParticipation } from '@shared/models/inhabitant.js';
 import { globalState, openHouseOnboarding, showError, showNotice, toggleTheme } from '../lib/state.js';
-import { createRoomInHouse, setHumanRole, setInhabitantParticipation } from '../lib/mut/house-orchestration.js';
+import {
+  createRoomInHouse,
+  setHumanRole,
+  setInhabitantParticipation,
+  wakeInhabitantInRoom,
+} from '../lib/mut/house-orchestration.js';
+import { signatureStyle } from '../lib/signature.js';
 import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
 import InhabitantMark from './InhabitantMark.vue';
@@ -138,12 +144,30 @@ const menu = ref(null); // { inh, x, y }
 const menuEl = ref(null);
 let menuToken = 0;
 
+// Calling an AI into the room you are standing in: any person, any AI that can speak
+function canWake(inh) {
+  return Boolean(
+    viewer.value?.isHuman && inh?.isAi && !inh.departedAt && inh.participationMode !== 'readonly' && ui.activeHouseView === 'room'
+  );
+}
+
+const isWaking = (inh) => Boolean(globalState.waking[inh.id]);
+
+async function wake(inh) {
+  try {
+    await wakeInhabitantInRoom(inh.id);
+  } catch {
+    // the error is already on screen
+  }
+}
+
 const menuActions = computed(() => {
   const inh = menu.value?.inh;
   if (!inh) return [];
   const v = viewer.value;
   const actions = [{ id: 'profile', label: 'View profile' }];
   if (inh.id === v?.id && canAdd.value) actions.push({ id: 'add', label: 'Add AI' });
+  if (canWake(inh)) actions.push({ id: 'wake', label: 'Wake in this room' });
   if (inh.isAi) {
     // Anyone who can steer the house may ground an AI; only the human who welcomed it connects or removes it
     if (canModerateAiParticipation(v, inh)) {
@@ -267,6 +291,7 @@ async function runAction(action) {
   if (!inh) return;
   try {
     if (action === 'profile') openProfile(inh);
+    else if (action === 'wake') await wake(inh);
     else if (action === 'add') openWelcome();
     else if (action === 'connection') openWelcome(inh);
     else if (action === 'remove' || action === 'removeHuman' || action === 'leave') {
@@ -292,12 +317,14 @@ async function runAction(action) {
 }
 
 function presenceClass(inh) {
+  if (isWaking(inh)) return 'presence-dot--waking';
   if (inh.presence === 'participating') return 'presence-dot--participating';
   if (inh.presence === 'connected') return 'presence-dot--connected';
   return '';
 }
 
 function inhabitantKind(inh) {
+  if (isWaking(inh)) return 'waking…';
   if (inh.isAi) return `AI · ${inh.provider}`;
   return inh.roleLabel || 'human';
 }
@@ -420,7 +447,8 @@ function inhabitantTitle(inh) {
         <li
           v-else
           class="rail-item"
-          :class="{ 'rail-item--nested': row.depth > 0 }"
+          :class="{ 'rail-item--nested': row.depth > 0, 'is-waking': isWaking(row.inh) }"
+          :style="signatureStyle(row.inh)"
           :title="inhabitantTitle(row.inh)"
           @contextmenu.prevent="openMenuAt(row.inh, $event)"
         >
@@ -437,9 +465,19 @@ function inhabitantTitle(inh) {
           <InhabitantMark small :inhabitant="row.inh" />
           <span class="rail-item-text">
             <span>{{ row.inh.name }}<template v-if="viewer?.id === row.inh.id"> (you)</template></span>
-            <small>{{ inhabitantKind(row.inh) }}</small>
+            <small :aria-live="row.inh.isAi ? 'polite' : undefined">{{ inhabitantKind(row.inh) }}</small>
           </span>
           <span class="presence-dot" :class="presenceClass(row.inh)" :aria-label="row.inh.presenceLabel"></span>
+          <button
+            v-if="canWake(row.inh) && !isWaking(row.inh)"
+            type="button"
+            class="icon-btn icon-btn--sm"
+            :aria-label="`Wake ${row.inh.name} in this room`"
+            :title="`Wake ${row.inh.name} in this room`"
+            @click.stop="wake(row.inh)"
+          >
+            <AppIcon name="bell" />
+          </button>
           <button
             type="button"
             class="icon-btn icon-btn--sm"

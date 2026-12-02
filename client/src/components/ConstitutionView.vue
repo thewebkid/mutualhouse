@@ -5,6 +5,7 @@ import { renderMarkdown, formatShortDate } from '../lib/markdown.js';
 import { proposeHouseConstitution, ratifyHouseConstitution } from '../lib/mut/house-orchestration.js';
 import { SMALL_CONSTITUTION_TITLE, buildSmallConstitutionMarkdown } from '@shared/lib/starter-kits.js';
 import AppIcon from './AppIcon.vue';
+import RichMarkdownEditor from './RichMarkdownEditor.vue';
 
 const props = defineProps({
   house: { type: Object, required: true },
@@ -38,12 +39,10 @@ watch(
 );
 
 const form = ref({ title: '', body: '' });
-const preview = ref(false);
 
 function openPropose() {
   const base = draft.value ?? active.value;
   form.value = { title: base?.title ?? 'House Constitution', body: base?.body ?? '' };
-  preview.value = false;
   tab.value = 'propose';
 }
 
@@ -58,7 +57,6 @@ function openSmallConstitution() {
       aiNames: props.house.aiInhabitants.map((a) => a.name),
     }),
   };
-  preview.value = false;
   tab.value = 'propose';
 }
 
@@ -271,28 +269,26 @@ const diffStats = computed(() => ({
     <form v-else-if="tab === 'propose'" class="panel stack" role="tabpanel" @submit.prevent="propose">
       <div class="panel-head">
         <h2>Propose a new version</h2>
-        <div class="tabs" role="group" aria-label="Editor mode">
-          <button type="button" class="tab" :class="{ 'is-active': !preview }" @click="preview = false">Write</button>
-          <button type="button" class="tab" :class="{ 'is-active': preview }" @click="preview = true">Preview</button>
-        </div>
       </div>
       <div class="field">
         <label class="field-label" for="const-title">Title</label>
         <input id="const-title" v-model="form.title" class="field-control" type="text" />
       </div>
-      <div v-if="!preview" class="field">
-        <label class="field-label" for="const-body">Constitution (Markdown)</label>
-        <textarea
-          id="const-body"
+      <div class="field">
+        <p id="const-body-label" class="field-label">Constitution</p>
+        <RichMarkdownEditor
           v-model="form.body"
-          class="field-control field-control--serif"
-          rows="16"
+          mode="document"
+          input-id="const-body"
+          aria-label="Constitution"
           placeholder="How this house governs itself: consent, roles as signatures, arrivals and departures, memory, release…"
-        ></textarea>
-      </div>
-      <div v-else class="panel panel--sunken">
-        <div v-if="form.body.trim()" class="prose" v-html="renderMarkdown(form.body)"></div>
-        <p v-else class="meta">Nothing written yet.</p>
+          :rows="16"
+          :mentions="false"
+        />
+        <p class="field-hint">
+          You are writing on the page itself. It is saved as Markdown, so you can paste Markdown in, or open the
+          Markdown view to see and edit the plain text.
+        </p>
       </div>
       <div class="action-row action-row--end">
         <button type="button" class="quiet-btn" @click="tab = draft ? 'draft' : 'current'">Cancel</button>

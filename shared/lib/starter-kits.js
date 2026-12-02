@@ -276,14 +276,14 @@ export const FIRST_TURN_STARTERS = [
     label: 'Ask for three arrival reflections',
     needsAi: true,
     text:
-      'Welcome to the house. Now that you have read our constitution and the arrival record, I would love three independent reflections before we begin: (1) What stands out to you about how this house is set up? (2) What do you want to question or leave open? (3) How would you like us to work together here?',
+      '@ai Welcome to the house. Now that you have read our constitution and the arrival record, I would love three independent reflections before we begin: (1) What stands out to you about how this house is set up? (2) What do you want to question or leave open? (3) How would you like us to work together here?',
   },
   {
     id: 'read-constitution',
     label: 'Read our constitution together',
     needsAi: true,
     text:
-      'Read our constitution over and tell me if there is a line you would revise, sharpen or add for the work we are about to do together.',
+      '@ai Read our constitution over and tell me if there is a line you would revise, sharpen or add for the work we are about to do together.',
   },
   {
     id: 'first-intention',

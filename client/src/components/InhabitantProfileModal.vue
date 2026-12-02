@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { showError, showNotice } from '../lib/state.js';
 import { canConfigureAi } from '@shared/models/inhabitant.js';
+import { RESERVED_MENTION_MESSAGE, isReservedMentionToken } from '@shared/lib/mentions.js';
 import { updateInhabitantProfile, uploadInhabitantAvatar } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
 import InhabitantMark from './InhabitantMark.vue';
@@ -121,6 +122,10 @@ async function save() {
   addHobby();
   const name = draft.name.trim();
   if (!name || !target.value) return;
+  if (isReservedMentionToken(name)) {
+    showError(RESERVED_MENTION_MESSAGE);
+    return;
+  }
   busy.value = 'save';
   try {
     await updateInhabitantProfile(target.value.id, {

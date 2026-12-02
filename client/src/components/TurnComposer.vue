@@ -10,6 +10,7 @@ import {
 } from '../lib/media-recorder.js';
 import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
+import RichMarkdownEditor from './RichMarkdownEditor.vue';
 
 const props = defineProps({
   house: { type: Object, required: true },
@@ -17,22 +18,45 @@ const props = defineProps({
 });
 
 const KINDS = ['turn', 'proposal', 'draft', 'critique', 'decision'];
+const ATTACHABLE = /^(image\/|audio\/|application\/pdf$)/;
 
 const ui = globalState.ui;
 const voice = globalState.voice;
 
-const input = ref(null);
+const editor = ref(null);
 const fileInput = ref(null);
-const body = ref('');
+const body = ref(''); // Markdown, always: what the editor shows is rich, what is sent is this
 const kind = ref('turn');
-const invoked = ref([]);
 const sealMode = ref('none');
 const showSeal = ref(false);
 const pending = ref([]);
 const uploading = ref(false);
 const sending = ref(false);
 
+// The formatting bar: open by default where there is room, folded away on a phone until Aa is tapped
+// (so the keyboard keeps its space). What a person chose is remembered.
+function initialFormatting() {
+  try {
+    const saved = localStorage.getItem('mh-composer-formatting');
+    if (saved === '1' || saved === '0') return saved === '1';
+  } catch {
+    // storage may be off; fall back to the screen
+  }
+  return typeof window !== 'undefined' && window.matchMedia?.('(min-width: 768px)').matches;
+}
+const showFormatting = ref(initialFormatting());
+
+function toggleFormatting() {
+  showFormatting.value = !showFormatting.value;
+  try {
+    localStorage.setItem('mh-composer-formatting', showFormatting.value ? '1' : '0');
+  } catch {
+    // not remembered; still works
+  }
+}
+
 const ais = computed(() => props.house.aiInhabitants);
+const people = computed(() => props.house.inhabitants.filter((i) => !i.departedAt));
 const activeSeal = computed(() => props.room.latestActiveSeal);
 const replyTarget = computed(() => (ui.replyingToTurnId ? props.room.getTurn(ui.replyingToTurnId) : null));
 const canSend = computed(
@@ -50,12 +74,15 @@ const sealSummary = computed(() => {
   return '';
 });
 
+// Who the words call, by name or by group word (@ai, @all, @here). The server reads them the same way.
+const addressed = computed(() => resolveMentionedInhabitantIds(body.value, ais.value));
+
 watch(
   () => ui.replyingToTurnId,
   async (id) => {
     if (!id) return;
     await nextTick();
-    input.value?.focus();
+    editor.value?.focus();
   }
 );
 
@@ -67,12 +94,7 @@ async function takeComposerDraft() {
   body.value = body.value.trim() ? `${body.value.replace(/\s+$/, '')}\n\n${text}` : text;
   ui.composerDraft = '';
   await nextTick();
-  resize();
-  const el = input.value;
-  if (el) {
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }
+  editor.value?.focus('end');
 }
 
 watch(() => ui.composerDraftNonce, takeComposerDraft);
@@ -83,56 +105,34 @@ watch(
   () => props.room.id,
   () => {
     body.value = '';
-    invoked.value = [];
     sealMode.value = 'none';
     pending.value = [];
-    resize();
   }
 );
 
-function resize() {
-  const el = input.value;
-  if (!el) return;
-  el.style.height = 'auto';
-  el.style.height = `${el.scrollHeight}px`;
-}
-
-function toggleInvoke(id) {
-  const i = invoked.value.indexOf(id);
-  if (i >= 0) invoked.value.splice(i, 1);
-  else invoked.value.push(id);
-}
-
-function addressedIds() {
-  const mentioned = resolveMentionedInhabitantIds(body.value, ais.value);
-  return [...new Set([...invoked.value, ...mentioned])];
-}
-
 function buildRouting() {
   const aiIds = ais.value.map((a) => a.id);
-  const addressed = addressedIds();
+  const called = addressed.value;
   let openSeal = null;
   let sealId = null;
   if (sealMode.value === 'peer_sealed' || sealMode.value === 'blind_simultaneous') {
     openSeal = {
       mode: sealMode.value,
-      targetInhabitantIds: addressed.length ? [...addressed] : aiIds,
+      targetInhabitantIds: called.length ? [...called] : aiIds,
     };
   } else if (sealMode.value === 'attach' && activeSeal.value) {
     sealId = activeSeal.value.id;
   }
-  const invokedInhabitantIds = openSeal && !addressed.length ? openSeal.targetInhabitantIds : [...addressed];
+  const invokedInhabitantIds = openSeal && !called.length ? openSeal.targetInhabitantIds : [...called];
   return { openSeal, sealId, invokedInhabitantIds };
 }
 
 function resetAfterSend() {
   body.value = '';
   kind.value = 'turn';
-  invoked.value = [];
   sealMode.value = 'none';
   showSeal.value = false;
   pending.value = [];
-  nextTick(resize);
 }
 
 async function send() {
@@ -157,24 +157,8 @@ async function send() {
     body.value = draft.body;
     kind.value = draft.kind;
     pending.value = draft.pending;
-    nextTick(resize);
   } finally {
     sending.value = false;
-  }
-}
-
-function onKeydown(ev) {
-  if (ev.key !== 'Enter' || ev.isComposing) return;
-  if (ev.ctrlKey || ev.metaKey) {
-    ev.preventDefault();
-    send();
-    return;
-  }
-  // Plain Enter sends on devices with a hardware keyboard. Touch keyboards keep
-  // Enter as a newline — nobody should have to find Shift on a sheet of glass.
-  if (!ev.shiftKey && window.matchMedia('(pointer: fine)').matches) {
-    ev.preventDefault();
-    send();
   }
 }
 
@@ -202,13 +186,17 @@ function pickFiles() {
   fileInput.value?.click();
 }
 
-async function onFiles(ev) {
-  const files = Array.from(ev.target.files || []);
-  ev.target.value = '';
-  if (!files.length) return;
+async function uploadFiles(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return;
+  const accepted = list.filter((f) => ATTACHABLE.test(f.type || ''));
+  if (!accepted.length) {
+    showError('Only images, PDFs and audio can be attached here.');
+    return;
+  }
   uploading.value = true;
   try {
-    for (const file of files) {
+    for (const file of accepted) {
       const att = await uploadRoomFile(file);
       pending.value.push(att);
     }
@@ -217,6 +205,12 @@ async function onFiles(ev) {
   } finally {
     uploading.value = false;
   }
+}
+
+async function onFiles(ev) {
+  const files = Array.from(ev.target.files || []);
+  ev.target.value = '';
+  await uploadFiles(files);
 }
 
 function removePending(id) {
@@ -240,21 +234,6 @@ function excerpt(text = '') {
         </span>
         <button type="button" class="icon-btn" aria-label="Cancel reply" @click="ui.replyingToTurnId = null">
           <AppIcon name="close" />
-        </button>
-      </div>
-
-      <div v-if="ais.length" class="chip-row" role="group" aria-label="Invoke AI inhabitants">
-        <button
-          v-for="a in ais"
-          :key="a.id"
-          type="button"
-          class="chip"
-          :class="{ 'is-active': addressedIds().includes(a.id) }"
-          :aria-pressed="addressedIds().includes(a.id)"
-          :title="`${a.presenceLabel} · ${a.provider}`"
-          @click="toggleInvoke(a.id)"
-        >
-          @{{ a.name }}
         </button>
       </div>
 
@@ -296,7 +275,7 @@ function excerpt(text = '') {
           </p>
         </HelpTip>
         <p v-if="sealMode === 'peer_sealed' || sealMode === 'blind_simultaneous'" class="meta">
-          Goes to: {{ invoked.length ? 'the invoked inhabitants' : 'every AI inhabitant' }}.
+          Goes to: {{ addressed.length ? 'the AIs you @mentioned' : 'every AI inhabitant (or type @ to choose)' }}.
         </p>
       </fieldset>
 
@@ -334,17 +313,19 @@ function excerpt(text = '') {
       </div>
 
       <div class="composer-box">
-        <label class="visually-hidden" for="composer-input">Your turn in {{ room.name }}</label>
-        <textarea
-          id="composer-input"
-          ref="input"
+        <RichMarkdownEditor
+          ref="editor"
           v-model="body"
-          class="composer-input"
-          rows="1"
+          mode="composer"
+          input-id="composer-input"
+          :aria-label="`Your turn in ${room.name}`"
           :placeholder="voice.recording ? 'Add a caption (optional)…' : `Add to ${room.name}…`"
-          @input="resize"
-          @keydown="onKeydown"
-        ></textarea>
+          :inhabitants="people"
+          :viewer-id="house.viewer?.id ?? null"
+          :formatting="showFormatting"
+          @submit="send"
+          @files="uploadFiles"
+        />
 
         <div class="composer-tools">
           <input
@@ -370,6 +351,28 @@ function excerpt(text = '') {
             @click="startRecording"
           >
             <AppIcon name="mic" />
+          </button>
+          <button
+            type="button"
+            class="icon-btn composer-aa"
+            :class="{ 'is-active': showFormatting }"
+            :aria-pressed="showFormatting"
+            aria-label="Formatting"
+            title="Formatting"
+            @mousedown.prevent
+            @click="toggleFormatting"
+          >
+            <span aria-hidden="true">Aa</span>
+          </button>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Mention someone (@ai, @all, @here, or a name)"
+            title="Mention someone"
+            @mousedown.prevent
+            @click="editor?.startMention()"
+          >
+            <AppIcon name="at" />
           </button>
           <button
             v-if="ais.length"
