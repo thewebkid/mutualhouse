@@ -1,6 +1,15 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { globalState, showError } from '../lib/state.js';
+import { firstTurnStartersFor } from '@shared/lib/starter-kits.js';
+import { canInviteAi } from '@shared/models/inhabitant.js';
+import {
+  globalState,
+  openHouseOnboarding,
+  openHousekeeping,
+  openWelcomeAiModal,
+  prefillRoomComposer,
+  showError,
+} from '../lib/state.js';
 import {
   jumpToLatestTurns,
   loadEarlierTurns,
@@ -30,6 +39,22 @@ let releaseWindow = null;
 let unmounted = false;
 
 const viewer = computed(() => props.house.viewer);
+
+// The empty room's hearth: a welcome and the doorways a new founder would otherwise have to hunt for
+const greeting = computed(() => {
+  const first = (viewer.value?.name || '').split(/\s+/)[0];
+  return first ? `Welcome home, ${first}.` : 'Welcome home.';
+});
+const canAdd = computed(() => Boolean(viewer.value && canInviteAi(viewer.value, props.house)));
+const starters = computed(() => firstTurnStartersFor({ hasAi: props.house.aiInhabitants.length > 0 }));
+
+function openConstitution() {
+  ui.activeHouseView = 'constitution';
+}
+
+function openMemory() {
+  ui.activeHouseView = 'memory';
+}
 
 const visibleTurns = computed(() => {
   const all = props.room.visibleTurnsFor(viewer.value);
@@ -357,16 +382,54 @@ onBeforeUnmount(() => {
     :aria-label="`#${room.slug} timeline`"
     @scroll.passive="onScroll"
   >
-    <div v-if="!entries.length" class="empty">
-      <p class="serif-line">This room is quiet — for now.</p>
+    <div v-if="!entries.length" class="empty hearth">
+      <p class="serif-line">{{ greeting }}</p>
       <p class="meta">
-        Say the first thing in the composer below. Whatever is spoken here stays inside the house unless the house
-        releases it.
+        Everything spoken in this room stays inside the house unless the house chooses to release it. Say the first
+        thing in the composer below, or start from one of these.
       </p>
-      <p v-if="!house.aiInhabitants.length" class="meta">
-        Want an AI in the conversation? Welcome one from <strong>Housekeeping → AI inhabitants</strong> — it takes
-        about a minute.
-      </p>
+
+      <div class="hearth-actions">
+        <button type="button" class="hearth-action" @click="openConstitution">
+          <AppIcon name="scroll" />
+          <span>
+            <strong>Modify my constitution</strong>
+            <small>{{ house.activeConstitution ? 'Read it or amend it.' : 'Begin one, or leave it blank.' }}</small>
+          </span>
+        </button>
+        <button v-if="canAdd" type="button" class="hearth-action" @click="openWelcomeAiModal()">
+          <AppIcon name="plus" />
+          <span>
+            <strong>Add an AI</strong>
+            <small>Bring Claude, ChatGPT, Grok or another into the house.</small>
+          </span>
+        </button>
+        <button type="button" class="hearth-action" @click="openMemory">
+          <AppIcon name="memory" />
+          <span>
+            <strong>How memory works</strong>
+            <small>What the house carries from one sitting to the next.</small>
+          </span>
+        </button>
+        <button type="button" class="hearth-action" @click="openHousekeeping('house')">
+          <AppIcon name="sliders" />
+          <span>
+            <strong>Adjust house settings</strong>
+            <small>Purpose, people, invitations and leaving freely.</small>
+          </span>
+        </button>
+      </div>
+
+      <div v-if="starters.length" class="hearth-starters">
+        <p class="eyebrow">First words</p>
+        <div class="chip-row" role="group" aria-label="First turn starters">
+          <button v-for="s in starters" :key="s.id" type="button" class="chip" @click="prefillRoomComposer(s.text)">
+            {{ s.label }}
+          </button>
+        </div>
+      </div>
+
+      <button type="button" class="quiet-btn" @click="openHouseOnboarding()">Walk me through the house</button>
     </div>
 
     <ol v-if="entries.length" ref="list" class="turn-list leaf">
@@ -499,3 +562,65 @@ onBeforeUnmount(() => {
     </Teleport>
   </div>
 </template>
+
+<style lang="scss" scoped>
+.hearth {
+  max-width: 44rem;
+  margin-inline: auto;
+
+  .meta {
+    margin-bottom: var(--space-4);
+  }
+}
+
+.hearth-actions {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+  text-align: left;
+
+  @media (min-width: 40rem) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.hearth-action {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: border-color var(--duration) var(--ease), background-color var(--duration) var(--ease);
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+  }
+
+  span {
+    display: flex;
+    flex-direction: column;
+    gap: 0.1rem;
+  }
+
+  small {
+    font-size: 0.8125rem;
+    color: var(--text-muted);
+  }
+}
+
+.hearth-starters {
+  margin-bottom: var(--space-3);
+
+  .chip-row {
+    justify-content: center;
+  }
+}
+</style>

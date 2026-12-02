@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
 import { globalState, showError } from '../lib/state.js';
 import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
@@ -58,6 +58,26 @@ watch(
     input.value?.focus();
   }
 );
+
+// A starter button elsewhere hands words over: they land in the box, ready to edit, and the box takes focus.
+// Existing words are kept, with the starter added after them, so nothing a person was typing is lost.
+async function takeComposerDraft() {
+  const text = ui.composerDraft;
+  if (!text) return;
+  body.value = body.value.trim() ? `${body.value.replace(/\s+$/, '')}\n\n${text}` : text;
+  ui.composerDraft = '';
+  await nextTick();
+  resize();
+  const el = input.value;
+  if (el) {
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }
+}
+
+watch(() => ui.composerDraftNonce, takeComposerDraft);
+// The walkthrough hands words over while the composer is not on screen; it collects them on arrival
+onMounted(takeComposerDraft);
 
 watch(
   () => props.room.id,

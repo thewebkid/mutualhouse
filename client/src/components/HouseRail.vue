@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue';
 import { RouterLink, useRouter } from 'vue-router';
 import { slugify } from '@shared/lib/model-util.js';
 import { canConfigureAi, canInviteAi, canModerateAiParticipation } from '@shared/models/inhabitant.js';
-import { globalState, showError, showNotice, toggleTheme } from '../lib/state.js';
+import { globalState, openHouseOnboarding, showError, showNotice, toggleTheme } from '../lib/state.js';
 import { createRoomInHouse, setHumanRole, setInhabitantParticipation } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
@@ -60,11 +60,13 @@ const newRoomKind = ref('project');
 const creating = ref(false);
 
 function setView(id) {
+  ui.onboardingOpen = false;
   ui.activeHouseView = id;
   ui.mobileNavOpen = false;
 }
 
 function openRoom(r) {
+  ui.onboardingOpen = false;
   ui.mobileNavOpen = false;
   if (r.slug === globalState.activeRoomSlug && ui.activeHouseView !== 'room') {
     ui.activeHouseView = 'room';
@@ -102,8 +104,19 @@ async function createRoom() {
 // Tending one AI is the default allowance; stewards of the house may welcome more
 const canAdd = computed(() => canInviteAi(viewer.value, props.house));
 
-const welcomeOpen = ref(false);
-const welcomeTarget = ref(null);
+// The Welcome an AI modal is shared state: the walkthrough and the empty-room hearth open this same one
+const welcomeOpen = computed({
+  get: () => ui.welcomeAiOpen,
+  set: (v) => {
+    ui.welcomeAiOpen = v;
+  },
+});
+const welcomeTarget = computed({
+  get: () => ui.welcomeAiTarget,
+  set: (v) => {
+    ui.welcomeAiTarget = v;
+  },
+});
 const profileOpen = ref(false);
 const profileTarget = ref(null);
 
@@ -451,6 +464,19 @@ function inhabitantTitle(inh) {
       <button type="button" class="quiet-btn" @click="openWelcome()"><AppIcon name="plus" /> Add AI</button>
     </div>
   </section>
+
+  <div class="rail-section rail-guide">
+    <button
+      type="button"
+      class="rail-item"
+      :class="{ 'is-active': ui.onboardingOpen }"
+      :aria-current="ui.onboardingOpen ? 'page' : undefined"
+      @click="openHouseOnboarding()"
+    >
+      <AppIcon name="help" />
+      <span class="rail-item-text"><span>House guide</span><small>A gentle walk through the house</small></span>
+    </button>
+  </div>
 
   <div class="rail-foot row row--between">
     <span class="meta">{{ globalState.currentUser?.email }}</span>

@@ -757,6 +757,64 @@ export async function ratifyHouseConstitution(constitutionId) {
   return inst;
 }
 
+function upsertConstitution(house, constitution) {
+  const inst = Constitution.create(constitution, house);
+  const idx = house.constitutions.findIndex((c) => c.id === inst.id);
+  if (idx >= 0) house.constitutions.splice(idx, 1, inst);
+  else house.constitutions.unshift(inst);
+  return inst;
+}
+
+/**
+ * Propose a constitution and ratify it as the founder in one go, for the onboarding walkthrough.
+ * The two server calls are the same ones the Constitution view uses; this only spares a new founder
+ * the propose-then-ratify dance. Returns the ratified constitution.
+ */
+export async function proposeAndRatifyHouseConstitution({ title = 'House Constitution', body }) {
+  const house = globalState.activeHouse;
+  if (!house) return null;
+  const text = String(body ?? '');
+  if (!text.trim()) throw new Error('A constitution needs some words first.');
+  const { constitution: draft } = await api.proposeConstitution(house.id, { title, body: text });
+  upsertConstitution(house, draft);
+  const { constitution } = await api.ratifyConstitution(house.id, draft.id);
+  const inst = upsertConstitution(house, constitution);
+  showNotice(`Constitution v${inst.version} ratified. Every AI that arrives will receive it.`);
+  return inst;
+}
+
+/**
+ * Save what a founder chose in step 1 of the walkthrough: the purpose and the four sections.
+ * Blank stays blank: with nothing changed from empty there is nothing to write.
+ */
+export async function applyHouseStarterKit({ name, purpose = '', fourSections }) {
+  const house = globalState.activeHouse;
+  if (!house) return null;
+  const sections = {
+    authorship: String(fourSections?.authorship ?? ''),
+    provenance: String(fourSections?.provenance ?? ''),
+    categories: (fourSections?.categories ?? []).map((c) => String(c).trim()).filter(Boolean),
+    housekeepingNotes: String(fourSections?.housekeepingNotes ?? ''),
+  };
+  const nothingToWrite =
+    !String(purpose).trim() &&
+    !sections.authorship &&
+    !sections.provenance &&
+    !sections.categories.length &&
+    !sections.housekeepingNotes;
+  if (nothingToWrite) return house;
+  const { house: updated } = await api.updateHouseSettings(house.id, {
+    name: String(name ?? house.name).trim() || house.name,
+    purpose: String(purpose).trim(),
+    fourSections: sections,
+  });
+  house.name = updated.name;
+  house.coordinates = updated.coordinates;
+  house.purpose = updated.purpose;
+  house.fourSections = updated.fourSections;
+  return house;
+}
+
 export async function uploadRoomFile(file, extraMeta = {}) {
   const room = getActiveRoom();
   if (!room) throw new Error('No active room.');
