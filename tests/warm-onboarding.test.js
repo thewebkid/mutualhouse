@@ -259,6 +259,67 @@ describe('Warm onboarding against the real server', () => {
     expect(markdown).toContain('Constitution: `v1`');
   });
 
+  it('keeps @all, @here and @ai for the room: nobody may be named one', async () => {
+    const house = await openHouse();
+    const welcome = (body) =>
+      ron.req(`/api/houses/${house.id}/inhabitants/ai`, { method: 'POST', body: { hostKind: 'custom', ...body } });
+
+    for (const name of ['ai', 'All', 'HERE', 'Everyone', 'ais']) {
+      const res = await welcome({ name });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toMatch(/reserved for addressing the whole room/);
+    }
+    // A handle chosen by hand may not be one either, even under a fine name
+    expect((await welcome({ name: 'Doc', handle: 'all' })).status).toBe(400);
+
+    // An ordinary name that merely contains one is fine, and so is a derived handle
+    expect((await welcome({ name: 'Allie' })).status).toBe(201);
+    expect((await welcome({ name: 'Ai Wei Bot' })).status).toBe(201);
+
+    // Nor may an existing inhabitant be renamed into one
+    const { inhabitant } = await (await welcome({ name: 'Doc' })).json();
+    const rename = await ron.req(`/api/inhabitants/${inhabitant.id}`, { method: 'PATCH', body: { name: 'Here' } });
+    expect(rename.status).toBe(400);
+    const handle = await ron.req(`/api/inhabitants/${inhabitant.id}`, { method: 'PATCH', body: { handle: 'AI' } });
+    expect(handle.status).toBe(400);
+    expect((await ron.req(`/api/inhabitants/${inhabitant.id}`, { method: 'PATCH', body: { name: 'Docent' } })).status).toBe(200);
+  });
+
+  it('calls every AI in the house with @ai, @all or @here', async () => {
+    const house = await openHouse();
+    const roomId = house.rooms[0].id;
+    const ids = [];
+    for (const name of ['Doc', 'Muse', 'Lumina']) {
+      const res = await ron.req(`/api/houses/${house.id}/inhabitants/ai`, { method: 'POST', body: { name, hostKind: 'custom' } });
+      ids.push((await res.json()).inhabitant.id);
+    }
+    let n = 0;
+    for (const word of ['@ai', '@all', '@here']) {
+      n += 1;
+      const res = await ron.req(`/api/rooms/${roomId}/commands`, {
+        method: 'POST',
+        body: { commandId: `cmd-group-${n}`, type: 'turn.post', payload: { body: `${word} how is everyone?` } },
+      });
+      expect(res.status).toBe(200);
+      const { turn } = await res.json();
+      expect([...turn.invokedInhabitantIds].sort()).toEqual([...ids].sort());
+    }
+
+    // A name still calls just that one
+    const solo = await ron.req(`/api/rooms/${roomId}/commands`, {
+      method: 'POST',
+      body: { commandId: 'cmd-solo', type: 'turn.post', payload: { body: '@Muse a word?' } },
+    });
+    expect((await solo.json()).turn.invokedInhabitantIds).toEqual([ids[1]]);
+  });
+
+  it('offers the group words in the first words that address an AI', () => {
+    for (const id of ['arrival-reflections', 'read-constitution']) {
+      expect(FIRST_TURN_STARTERS.find((s) => s.id === id).text).toMatch(/^@ai /);
+    }
+    expect(FIRST_TURN_STARTERS.find((s) => s.id === 'first-intention').text).not.toMatch(/@/);
+  });
+
   it('keeps a starter kit out of a member’s hands: only a steward writes the house’s sections', async () => {
     const house = await openHouse();
     const invite = await (

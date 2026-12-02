@@ -40,6 +40,10 @@ export const globalState = reactive({
     housekeepingTab: 'house', // 'house' | 'ai' | 'humans' | 'sovereignty'
   },
 
+  // AI inhabitants that have been called and have not yet answered: inhabitantId -> when we stop waiting.
+  // The left rail shows a quiet "waking…" on each. See markWaking / clearWaking below.
+  waking: {},
+
   // Inline Peripatetic Voice Recorder state
   voice: {
     recording: false,
@@ -108,6 +112,38 @@ export function getActiveRoom() {
     globalState.activeHouse.activeRooms[0] ??
     null
   );
+}
+
+// ---------------------------------------------------------------------------
+// Waking: an AI that was called by name (or nudged) and has not answered yet
+// ---------------------------------------------------------------------------
+
+/** How long the rail waits for an AI to show up before it quietly stops saying "waking…". */
+export const WAKING_MS = 45_000;
+const wakingTimers = new Map();
+
+/** The AIs `ids` were just called. They show as waking until they read the room, speak, or time runs out. */
+export function markWaking(ids = [], ms = WAKING_MS) {
+  for (const id of ids) {
+    if (!id) continue;
+    globalState.waking[id] = Date.now() + ms;
+    clearTimeout(wakingTimers.get(id));
+    wakingTimers.set(
+      id,
+      setTimeout(() => clearWaking(id), ms + 50)
+    );
+  }
+}
+
+/** This AI answered (it read the room or spoke), or we gave up waiting. */
+export function clearWaking(id) {
+  clearTimeout(wakingTimers.get(id));
+  wakingTimers.delete(id);
+  delete globalState.waking[id];
+}
+
+export function isWaking(id) {
+  return Number(globalState.waking[id] || 0) > Date.now();
 }
 
 /** Open the (single) Welcome an AI modal from anywhere, optionally for an AI that already lives here. */

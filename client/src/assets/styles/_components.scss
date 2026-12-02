@@ -505,6 +505,45 @@ button.card,
   box-shadow: 0 0 0 3px var(--primary-soft);
 }
 
+// Called by name and not yet answered: the dot and the mark breathe in the inhabitant's own hue,
+// the same slow cadence as the voice note's dot. Quiet by design: no spinner, no counter.
+.presence-dot--waking {
+  border-color: var(--sig, var(--primary));
+  background: color-mix(in srgb, var(--sig, var(--primary)) 55%, transparent);
+  animation: waking-breathe 1.6s ease-in-out infinite;
+}
+
+.rail-item.is-waking .monogram {
+  animation: waking-halo 1.6s ease-in-out infinite;
+}
+
+@keyframes waking-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes waking-halo {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--sig, var(--primary)) 30%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .presence-dot--waking,
+  .rail-item.is-waking .monogram {
+    animation: none;
+  }
+}
+
 // Each inhabitant carries a signature hue (`--sig`, set inline by `signatureStyle()`).
 // Kind is told by shape, never by colour or weight: humans are round, AI inhabitants are doorways.
 .monogram {

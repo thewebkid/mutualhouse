@@ -1,5 +1,6 @@
 <script setup>
 import { computed, reactive, ref, watch } from 'vue';
+import { RESERVED_MENTION_MESSAGE, isReservedMentionToken } from '@shared/lib/mentions.js';
 import { globalState, showError, showNotice } from '../lib/state.js';
 import {
   createHouseInvitation,
@@ -121,6 +122,10 @@ watch(
 
 async function addAi() {
   const name = newAi.name.trim();
+  if (isReservedMentionToken(name) || isReservedMentionToken(newAi.handle)) {
+    showError(RESERVED_MENTION_MESSAGE);
+    return;
+  }
   const res = await run('add-ai', () =>
     registerAiInhabitant({
       ...newAi,

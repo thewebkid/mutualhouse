@@ -8,6 +8,7 @@ import {
   saveMemoryEpisode,
 } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
+import RichMarkdownEditor from './RichMarkdownEditor.vue';
 
 const props = defineProps({
   house: { type: Object, required: true },
@@ -189,8 +190,15 @@ function roomSlug(id) {
           {{ episodeUnwovenCount ? `${episodeUnwovenCount} unwoven turn${episodeUnwovenCount === 1 ? '' : 's'} in this room — range pre-filled.` : 'Every turn in this room has been woven.' }}
         </p>
         <div v-for="s in EPISODE_SECTIONS" :key="s.key" class="field field--full">
-          <label class="field-label" :for="`ep-${s.key}`">{{ s.label }}</label>
-          <textarea :id="`ep-${s.key}`" v-model="episodeForm[s.key]" class="field-control field-control--serif" rows="3"></textarea>
+          <p :id="`ep-${s.key}-label`" class="field-label">{{ s.label }}</p>
+          <RichMarkdownEditor
+            v-model="episodeForm[s.key]"
+            mode="document"
+            :input-id="`ep-${s.key}`"
+            :aria-label="s.label"
+            :rows="4"
+            :mentions="false"
+          />
         </div>
       </div>
       <div class="action-row action-row--end">
@@ -209,8 +217,15 @@ function roomSlug(id) {
       </div>
       <p class="field-hint">Drafted and amended by any inhabitant; confirmed only by a human. Markdown welcome.</p>
       <div v-for="s in SUMMARY_SECTIONS" :key="s.key" class="field">
-        <label class="field-label" :for="`sum-${s.key}`">{{ s.label }}</label>
-        <textarea :id="`sum-${s.key}`" v-model="summaryForm[s.key]" class="field-control field-control--serif" :rows="s.key === 'arc' ? 4 : 5"></textarea>
+        <p :id="`sum-${s.key}-label`" class="field-label">{{ s.label }}</p>
+        <RichMarkdownEditor
+          v-model="summaryForm[s.key]"
+          mode="document"
+          :input-id="`sum-${s.key}`"
+          :aria-label="s.label"
+          :rows="s.key === 'arc' ? 4 : 5"
+          :mentions="false"
+        />
       </div>
       <div class="action-row action-row--end">
         <button type="button" class="quiet-btn" @click="mode = null">Cancel</button>

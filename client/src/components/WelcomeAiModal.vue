@@ -11,6 +11,7 @@ import {
   resolveHostOnboardingContext,
   wakeHostFor,
 } from '@shared/lib/ai-hosts.js';
+import { RESERVED_MENTION_MESSAGE, isReservedMentionToken } from '@shared/lib/mentions.js';
 import { getActiveRoom, globalState, showError } from '../lib/state.js';
 import {
   importRoomPacket,
@@ -113,9 +114,13 @@ const webhookPrompt = computed(() =>
 const wakeTitle = computed(() => wakeSectionTitle(host.value.id));
 const hasHostFields = computed(() => hostHasWakeFields(host.value.id));
 const hostApps = computed(() => (hostKind.value ? getAiHost(hostKind.value).apps ?? [] : []));
+// `@all`, `@here` and `@ai` address the room, so an AI cannot sign its turns with one of them
+const nameReserved = computed(() => isReservedMentionToken(name.value));
 const canContinue = computed(
   () =>
-    Boolean(name.value.trim() && hostKind.value && (!hostApps.value.length || hostApp.value)) && !busy.value
+    Boolean(name.value.trim() && hostKind.value && (!hostApps.value.length || hostApp.value)) &&
+    !nameReserved.value &&
+    !busy.value
 );
 const roomName = computed(() => getActiveRoom()?.name ?? '');
 
@@ -320,6 +325,11 @@ async function welcome() {
                   placeholder="What it signs its turns with"
                   required
                 />
+                <p v-if="nameReserved" class="field-hint form-error" role="alert">{{ RESERVED_MENTION_MESSAGE }}</p>
+                <p v-else class="field-hint">
+                  People will call it with <code>@{{ name.trim() || 'name' }}</code>. <code>@ai</code>, <code>@all</code>
+                  and <code>@here</code> are kept for calling the whole room.
+                </p>
               </div>
 
               <fieldset class="field">

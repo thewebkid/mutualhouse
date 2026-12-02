@@ -1,0 +1,297 @@
+@use 'media' as *;
+
+// ===========================================================================
+// The rich editor: one WYSIWYG surface for the room composer and for long writing
+// (constitution, memory). It shows rich text, stores Markdown. See .arch-docs/styles.md.
+// ===========================================================================
+
+.rich-editor {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+// The formatting bar. A single scrolling line, never wrapped, so on a phone it is one slim strip
+// that opens above the writing (the Aa button) instead of eating the screen.
+.rich-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: var(--space-1) var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border-light);
+
+  &::-webkit-scrollbar {
+    display: none;
+  }
+}
+
+.rich-tool {
+  flex: none;
+
+  svg {
+    width: 1.1rem;
+    height: 1.1rem;
+  }
+}
+
+.rich-tool-text {
+  font-family: var(--font-display);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.rich-sep {
+  flex: none;
+  align-self: stretch;
+  width: 1px;
+  margin: 0.4rem var(--space-1);
+  background: var(--border-light);
+}
+
+.rich-source-toggle {
+  flex: none;
+  margin-left: auto;
+}
+
+// Pasting an address or choosing Link opens one quiet row, right where the writing is
+.rich-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border-light);
+
+  .field-control {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .form-error {
+    flex-basis: 100%;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The writing surface
+// ---------------------------------------------------------------------------
+
+.rich-content {
+  min-width: 0;
+}
+
+.rich-content .ProseMirror {
+  outline: none;
+  overflow-wrap: anywhere;
+
+  // The placeholder is a decoration on the first empty paragraph
+  p.is-editor-empty:first-child::before {
+    content: attr(data-placeholder);
+    float: left;
+    height: 0;
+    color: var(--text-muted);
+    font-style: italic;
+    pointer-events: none;
+  }
+
+  a {
+    cursor: text;
+  }
+
+  > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+// The chat box: grows from one line to 40% of the screen, then scrolls
+.rich-editor--composer {
+  .rich-content .ProseMirror {
+    min-height: 3.25rem;
+    max-height: 40vh;
+    overflow-y: auto;
+    padding: var(--space-3) var(--space-4) var(--space-2);
+    font-family: var(--font-read);
+    font-size-adjust: none;
+    font-size: 1.1rem;
+    line-height: 1.7;
+    color: var(--text);
+
+    p {
+      margin: 0 0 0.5em;
+    }
+
+    ul,
+    ol {
+      margin: 0 0 0.5em;
+      padding-left: 1.4em;
+    }
+
+    blockquote {
+      margin: 0 0 0.5em;
+      padding: 0.1em 0 0.1em 0.9em;
+      color: var(--text-muted);
+      border-left: 3px solid var(--primary);
+    }
+
+    h1,
+    h2,
+    h3 {
+      margin: 0.2em 0 0.3em;
+      font-size: 1.2rem;
+    }
+
+    code {
+      padding: 0.1em 0.35em;
+      font-size: 0.85em;
+      background: var(--surface-sunken);
+      border-radius: var(--radius-sm);
+    }
+
+    pre {
+      margin: 0 0 0.5em;
+      padding: var(--space-2) var(--space-3);
+      overflow-x: auto;
+      background: var(--surface-sunken);
+      border-radius: var(--radius);
+
+      code {
+        padding: 0;
+        background: none;
+      }
+    }
+
+    a {
+      color: var(--primary);
+      text-decoration: underline;
+      text-underline-offset: 0.18em;
+    }
+  }
+}
+
+// The reading sheet: the same `.prose` the house reads in, now editable
+.rich-editor--document {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+
+  &:focus-within {
+    border-color: var(--primary);
+    box-shadow: var(--focus-ring);
+  }
+
+  &.is-disabled {
+    opacity: 0.6;
+  }
+
+  .rich-content .ProseMirror {
+    min-height: calc(var(--rich-rows, 12) * 1.75em);
+    max-height: 70vh;
+    overflow-y: auto;
+    padding: var(--space-4) var(--space-5);
+
+    @include phone {
+      padding: var(--space-3) var(--space-4);
+    }
+  }
+
+  .rich-source {
+    min-height: calc(var(--rich-rows, 12) * 1.7em);
+    border: 0;
+    border-radius: 0 0 var(--radius) var(--radius);
+    font-family: var(--font-mono);
+    font-size: 0.9rem;
+    line-height: 1.65;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Mentions: a pill in the writing, the same pill in the finished turn, and the menu that offers them
+// ---------------------------------------------------------------------------
+
+.mention-pill {
+  --sig: var(--primary);
+  display: inline;
+  padding: 0.05em 0.4em;
+  font-family: var(--font-sans);
+  font-size: 0.92em;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--sig) 62%, var(--text-heading));
+  background: color-mix(in srgb, var(--sig) 16%, var(--surface));
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
+.mention-flyout {
+  position: fixed;
+  // Above the call theater (z 110), because the call's chat drawer uses the same composer
+  z-index: 125;
+  width: 18rem;
+  max-width: calc(100vw - 1rem);
+  max-height: 16rem;
+  margin: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow:
+    0 12px 36px var(--shadow-lg),
+    0 2px 0 var(--border);
+}
+
+.mention-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.5rem;
+  padding: 0.3rem var(--space-2);
+  border-radius: var(--radius);
+  cursor: pointer;
+
+  &.is-active {
+    background: var(--primary-soft);
+  }
+}
+
+.mention-glyph {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  font-family: var(--font-display);
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: var(--radius-sm);
+}
+
+.mention-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+
+  strong {
+    overflow: hidden;
+    font-size: 0.9375rem;
+    color: var(--text-heading);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  small {
+    overflow: hidden;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

@@ -16,6 +16,10 @@ Mutual House shares one isomorphic ES class hierarchy (`shared/models/`) across 
 4. **Hydrate Snapshots, Mutate via Commands:** Never upload whole-object `house.def` to mutate shared rooms. Mutations execute through `client/src/lib/mut/house-orchestration.js` (`postTurn`, `openSeal`, `releaseSeal`, `proposeWeave`, `confirmLivingSummary`, `ratifyConstitution`), sending idempotent `{ commandId, type, payload }` requests and reconciling monotonic `room_events` (`eventSeq`) in place while sorting turns by chronological `turn.seq`. Household changes go through the same file (`setHumanRole`, `departHuman`), as does history (`loadEarlierTurns`, `loadLaterTurns`, `jumpToLatestTurns` and `openRoomWindow`; see "Scroll window" below). `weave.leased` sets `room.weaveLease`; `memory.updated` clears it when it carries `weaveLeaseCleared`.
 5. **A receipt describes a window, not a room.** `ReadReceipt` carries `windowFromSeq` / `windowToSeq`, the delivered `episodeIds`, and `attachmentId` when a file was opened; `turnDigests` holds only the turns in that window. Receipts written before windows existed have no window fields and read as before.
 
+## Waking state (client only)
+
+`globalState.waking` (`inhabitantId -> expiry ms`, with `markWaking` / `clearWaking` in `client/src/lib/state.js`) is *not* part of the model graph and is never sent anywhere. `applyRoomEvents` sets it when a person's `turn.posted` names AIs (`invokedInhabitantIds`, which the server has already resolved from names and group words) or a `room.pulse` targets them, and clears it on an AI's `receipt.recorded` or `turn.posted`. Events older than the 45-second window are ignored, so a reconnect that replays old events does not light the rail. `wakeInhabitantInRoom` is the one command behind the rail's bell (`room.pulse` aimed at one AI).
+
 ## Scroll window (how a room buffers history)
 
 A room never holds its whole history. `Room.turns` is a *window* that slides over it, the way Slack and Teams do, and the numbers live in one place: `client/src/lib/timeline-buffer.js`.

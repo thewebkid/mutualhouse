@@ -10,7 +10,7 @@ import {
 } from '@shared/models/index.js';
 import { api } from '../api.js';
 import { PAGE_TURNS, RESTING_TURNS, overflowAfter } from '../timeline-buffer.js';
-import { globalState, getActiveRoom, showError, showNotice } from '../state.js';
+import { WAKING_MS, clearWaking, globalState, getActiveRoom, markWaking, showError, showNotice } from '../state.js';
 
 let _pollAbort = null;
 let _pollingRoomId = null;
@@ -216,6 +216,12 @@ export async function updateHouseFourSections(patch) {
 // CENTRAL ROOM EVENT RECONCILER (`applyRoomEvents`)
 // =============================================================================
 
+// An event older than the waking window describes a call that has long since been answered or given up on
+function isFreshEvent(ev) {
+  const at = Date.parse(ev?.createdAt ?? '');
+  return Number.isFinite(at) ? Date.now() - at < WAKING_MS : true;
+}
+
 export function applyRoomEvents(room, events = []) {
   if (!room || !Array.isArray(events)) return;
   const house = room.house;
@@ -231,6 +237,12 @@ export function applyRoomEvents(room, events = []) {
         if (p.seal) room.upsertSeal(p.seal);
         if (p.receipt) room.upsertReceipt(p.receipt);
         if (p.turn) room.upsertTurn(p.turn);
+        if (p.turn?.authorId) {
+          const author = house?.getInhabitant(p.turn.authorId);
+          // An AI that speaks has plainly woken; a person who called AIs by name has just woken them
+          if (author?.isAi) clearWaking(author.id);
+          else if (author && isFreshEvent(ev)) markWaking(p.turn.invokedInhabitantIds ?? []);
+        }
         if (typeof p.consecutiveAiTurns === 'number') {
           room.consecutiveAiTurns = p.consecutiveAiTurns;
         }
@@ -255,6 +267,13 @@ export function applyRoomEvents(room, events = []) {
       }
       case 'receipt.recorded': {
         if (p.receipt) room.upsertReceipt(p.receipt);
+        // Reading the room is how an AI answers a call
+        if (p.receipt?.inhabitantId) clearWaking(p.receipt.inhabitantId);
+        break;
+      }
+      case 'room.pulse': {
+        // Someone nudged these AIs from the rail (or an AI nudged its peers)
+        if (isFreshEvent(ev)) markWaking(p.targetInhabitantIds ?? ev.targetInhabitantIds ?? []);
         break;
       }
       case 'room.updated': {
@@ -544,6 +563,28 @@ export async function postRoomTurn({
   } catch (err) {
     const optIdx = room.turns.findIndex((t) => t.commandId === commandId && t._optimistic);
     if (optIdx >= 0) room.turns.splice(optIdx, 1);
+    showError(err.message);
+    throw err;
+  }
+}
+
+/**
+ * Calls one AI into the active room without saying anything: a nudge (`room.pulse`) aimed at it alone.
+ * The left rail shows it waking until it reads the room or speaks.
+ */
+export async function wakeInhabitantInRoom(inhabitantId) {
+  const room = getActiveRoom();
+  if (!room || !inhabitantId) return null;
+  try {
+    const res = await api.dispatchRoomCommand(room.id, {
+      commandId: makeCommandId(),
+      type: 'room.pulse',
+      payload: { targetInhabitantIds: [inhabitantId] },
+    });
+    markWaking([inhabitantId]);
+    if (Array.isArray(res.events)) applyRoomEvents(room, res.events);
+    return res;
+  } catch (err) {
     showError(err.message);
     throw err;
   }

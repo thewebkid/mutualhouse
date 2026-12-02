@@ -386,7 +386,8 @@ onBeforeUnmount(() => {
       <p class="serif-line">{{ greeting }}</p>
       <p class="meta">
         Everything spoken in this room stays inside the house unless the house chooses to release it. Say the first
-        thing in the composer below, or start from one of these.
+        thing in the composer below, or start from one of these. Type <code>@</code> to call someone by name, or
+        <code>@ai</code>, <code>@all</code> and <code>@here</code> to call the whole house.
       </p>
 
       <div class="hearth-actions">
@@ -486,7 +487,11 @@ onBeforeUnmount(() => {
             </div>
 
             <template v-else>
-              <div v-if="entry.turn.body" class="prose" v-html="renderMarkdown(entry.turn.body)"></div>
+              <div
+                v-if="entry.turn.body"
+                class="prose"
+                v-html="renderMarkdown(entry.turn.body, { mentions: house.inhabitants })"
+              ></div>
 
               <div v-if="entry.turn.attachments.length" class="turn-attachments">
                 <template v-for="att in entry.turn.attachments" :key="att.id">

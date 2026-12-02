@@ -9,6 +9,7 @@ import {
 } from '../../shared/models/index.js';
 import { defaultDoorTypeForHost, defaultWakePresetForHost, isHostKind, providerForHost } from '../../shared/lib/ai-hosts.js';
 import { slugify } from '../../shared/lib/model-util.js';
+import { RESERVED_MENTION_MESSAGE, isReservedMentionToken } from '../../shared/lib/mentions.js';
 import { generateHouseEd25519KeyPair, randomId, sha256HexNode } from './crypto.js';
 import {
   mapConstitutionRow,
@@ -85,6 +86,8 @@ const norm = (value) => String(value ?? '').trim().toLowerCase();
 export async function assertInhabitantIdentityFree(db, { houseId, name, handle = null, exceptId = null }) {
   const keys = [...new Set([norm(name), norm(handle)].filter(Boolean))];
   if (!keys.length) return;
+  // `@all`, `@here` and `@ai` address the whole room, so nobody may be called one
+  if (keys.some(isReservedMentionToken)) throw fail(400, RESERVED_MENTION_MESSAGE);
   const { rows } = await db.query(
     `SELECT id FROM inhabitants
      WHERE house_id = $1
@@ -101,6 +104,7 @@ export async function assertInhabitantIdentityFree(db, { houseId, name, handle =
 export async function firstFreeHandle(db, { houseId, base, exceptId = null }) {
   for (let n = 1; n < 100; n += 1) {
     const candidate = n === 1 ? base : `${base}-${n}`;
+    if (isReservedMentionToken(candidate)) continue;
     try {
       await assertInhabitantIdentityFree(db, { houseId, name: candidate, handle: null, exceptId });
       return candidate;
@@ -499,7 +503,9 @@ export async function createBlankHouseInDb(
   const houseId = randomId('house');
   const founderInhId = randomId('inh');
   const commonRoomId = randomId('room');
-  const founderHandle = slugify(user.name || user.email.split('@')[0] || 'founder') || 'founder';
+  const founderBase = slugify(user.name || user.email.split('@')[0] || 'founder') || 'founder';
+  // A founder whose name is a group word (a person called Ai, say) keeps their name but not the handle
+  const founderHandle = isReservedMentionToken(founderBase) ? `${founderBase}-1` : founderBase;
 
   await db.transaction(async (tx) => {
     const { rows: dup } = await tx.query(`SELECT id FROM houses WHERE slug = $1`, [baseSlug]);
