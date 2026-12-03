@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
 import { globalState, showError } from '../lib/state.js';
 import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
@@ -17,7 +17,14 @@ const props = defineProps({
   room: { type: Object, required: true },
 });
 
-const KINDS = ['turn', 'proposal', 'draft', 'critique', 'decision'];
+// The unmarked kind is stored as `turn` and shown as nothing. The word itself stays out of the bar.
+const MARKS = [
+  { id: 'turn', label: 'Leave unmarked' },
+  { id: 'proposal', label: 'Proposal' },
+  { id: 'draft', label: 'Draft' },
+  { id: 'critique', label: 'Critique' },
+  { id: 'decision', label: 'Decision' },
+];
 const ATTACHABLE = /^(image\/|audio\/|application\/pdf$)/;
 
 const ui = globalState.ui;
@@ -45,6 +52,10 @@ function initialFormatting() {
   return typeof window !== 'undefined' && window.matchMedia?.('(min-width: 768px)').matches;
 }
 const showFormatting = ref(initialFormatting());
+const kindOpen = ref(false);
+const kindBtn = ref(null);
+const kindPop = ref(null);
+const kindPos = ref(null);
 
 function toggleFormatting() {
   showFormatting.value = !showFormatting.value;
@@ -67,6 +78,10 @@ const voiceTime = computed(() => {
   const total = Math.floor((voice.durationMs || 0) / 1000);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 });
+const kindLabel = computed(() => (kind.value === 'turn' ? '' : MARKS.find((m) => m.id === kind.value)?.label || ''));
+// The mark stays out of a plain message. It appears once there is a file, the formatting bar is open,
+// or a mark is already chosen (so it can be cleared again).
+const showKind = computed(() => showFormatting.value || pending.value.length > 0 || kind.value !== 'turn');
 const sealSummary = computed(() => {
   if (sealMode.value === 'peer_sealed') return 'Peer-sealed';
   if (sealMode.value === 'blind_simultaneous') return 'Blind simultaneous';
@@ -101,14 +116,72 @@ watch(() => ui.composerDraftNonce, takeComposerDraft);
 // The walkthrough hands words over while the composer is not on screen; it collects them on arrival
 onMounted(takeComposerDraft);
 
+function closeKind(returnFocus = false) {
+  kindOpen.value = false;
+  if (returnFocus === true) nextTick(() => kindBtn.value?.focus());
+}
+
+function toggleKind() {
+  if (kindOpen.value) {
+    closeKind();
+    return;
+  }
+  const rect = kindBtn.value?.getBoundingClientRect();
+  if (rect) {
+    const width = 196;
+    let left = rect.left;
+    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+    kindPos.value = { left: `${left}px`, bottom: `${window.innerHeight - rect.top + 6}px` };
+  }
+  kindOpen.value = true;
+}
+
+function chooseKind(id) {
+  kind.value = id;
+  closeKind(true);
+}
+
+function onKindKey(ev) {
+  if (ev.key === 'Escape') closeKind(true);
+}
+
+function onKindPointer(ev) {
+  if (kindPop.value?.contains(ev.target) || kindBtn.value?.contains(ev.target)) return;
+  closeKind();
+}
+
+function onKindScroll(ev) {
+  if (kindPop.value?.contains(ev.target)) return;
+  closeKind();
+}
+
+watch(kindOpen, (isOpen) => {
+  const on = isOpen ? 'addEventListener' : 'removeEventListener';
+  document[on]('keydown', onKindKey);
+  document[on]('pointerdown', onKindPointer);
+  window[on]('scroll', onKindScroll, { capture: true });
+});
+
+watch(showKind, (visible) => {
+  if (!visible) closeKind();
+});
+
 watch(
   () => props.room.id,
   () => {
     body.value = '';
+    kind.value = 'turn';
     sealMode.value = 'none';
     pending.value = [];
+    closeKind();
   }
 );
+
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', onKindKey);
+  document.removeEventListener('pointerdown', onKindPointer);
+  window.removeEventListener('scroll', onKindScroll, { capture: true });
+});
 
 function buildRouting() {
   const aiIds = ais.value.map((a) => a.id);
@@ -386,20 +459,55 @@ function excerpt(text = '') {
           >
             <AppIcon name="seal" />
           </button>
-          <label class="visually-hidden" for="composer-kind">Contribution kind</label>
-          <select id="composer-kind" v-model="kind" class="field-control field-control--sm kind-select">
-            <option v-for="k in KINDS" :key="k" :value="k">{{ k === 'turn' ? 'Turn' : k[0].toUpperCase() + k.slice(1) }}</option>
-          </select>
+          <button
+            v-if="showKind"
+            ref="kindBtn"
+            type="button"
+            class="icon-btn kind-mark"
+            :class="{ 'is-active': kindOpen || kind !== 'turn' }"
+            aria-haspopup="menu"
+            :aria-expanded="kindOpen"
+            :aria-label="kindLabel ? `Marked as ${kindLabel}` : 'Mark this contribution'"
+            :title="kindLabel || 'Mark this contribution'"
+            @click="toggleKind"
+          >
+            <AppIcon name="tag" />
+            <span v-if="kindLabel">{{ kindLabel }}</span>
+          </button>
           <span v-if="sealSummary" class="badge badge--accent hide-phone">{{ sealSummary }}</span>
 
           <div class="composer-send">
-            <span class="meta hide-phone">Enter to send · Shift+Enter for a new line</span>
-            <button type="button" class="btn btn--sm btn--primary" :disabled="!canSend" @click="send">
-              Send <AppIcon name="send" />
+            <button type="button" class="btn btn--primary" aria-label="Send" title="Send" :disabled="!canSend" @click="send">
+              <AppIcon name="send" />
             </button>
           </div>
         </div>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="kindOpen"
+        ref="kindPop"
+        class="context-menu kind-flyout"
+        role="menu"
+        aria-label="Mark this contribution"
+        :style="kindPos || undefined"
+      >
+        <button
+          v-for="mark in MARKS"
+          :key="mark.id"
+          type="button"
+          role="menuitemradio"
+          :aria-checked="kind === mark.id"
+          :class="{ 'is-active': kind === mark.id }"
+          @click="chooseKind(mark.id)"
+        >
+          <AppIcon v-if="kind === mark.id" name="check" />
+          <span v-else class="kind-flyout-gap" aria-hidden="true"></span>
+          {{ mark.label }}
+        </button>
+      </div>
+    </Teleport>
   </section>
 </template>

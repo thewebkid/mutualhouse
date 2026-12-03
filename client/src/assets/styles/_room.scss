@@ -738,13 +738,33 @@ li.rail-item {
   letter-spacing: -0.02em;
 }
 
-// Contribution kind (turn / proposal / draft / critique / decision): quiet until chosen
-.kind-select {
+// The contribution mark: an icon until a kind is chosen, then the kind's name beside it
+.kind-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: auto;
-  border-color: transparent;
-  background-color: transparent;
-  color: var(--text-muted);
-  font-weight: 600;
+  min-width: 2.5rem;
+  padding-inline: 0.55rem;
+  gap: 0.35rem;
+  font-size: 0.8125rem;
+  font-weight: 650;
+}
+
+.kind-flyout {
+  z-index: 125;
+  min-width: 11.5rem;
+
+  > button.is-active {
+    color: var(--primary);
+    background: var(--primary-soft);
+  }
+}
+
+.kind-flyout-gap {
+  width: 1.15em;
+  height: 1.15em;
+  flex: none;
 }
 
 .composer-tools {
@@ -760,6 +780,17 @@ li.rail-item {
   align-items: center;
   gap: var(--space-1);
   margin-left: auto;
+
+  .btn {
+    width: 2.5rem;
+    min-height: 2.5rem;
+    padding: 0;
+
+    svg {
+      width: 1.2rem;
+      height: 1.2rem;
+    }
+  }
 }
 
 .chip-row {
