@@ -67,6 +67,16 @@ $pine-900: #0d1712;
   --leaf-pad: clamp(1.25rem, 4vw, 3rem);
   --porch-width: 68rem;
 
+  // The chat's display preferences (lib/prefs.js, the rail's Display flyout). These are the defaults:
+  // medium text, comfortable density. `[data-text-size]` and `[data-density]` on <html> override them
+  // below. Only the room's turns and composer read these; House pages keep `.prose`'s own size.
+  --chat-size: 1rem;
+  --chat-line: 1.65;
+  --turn-gap: var(--space-3); // between two voices
+  --turn-gap-tight: 0.15rem; // between one person's consecutive turns
+  --turn-pad-y: var(--space-3);
+  --turn-pad-x: var(--space-4);
+
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
   --duration: 0.2s;
 
@@ -106,6 +116,10 @@ $pine-900: #0d1712;
   --success: #2f7d57;
   --success-soft: rgba(47, 125, 87, 0.11);
   --focus-ring: 0 0 0 3px rgba(194, 72, 27, 0.28);
+
+  // A turn's faint rounded surface on the leaf (a half step toward the sunken wall)
+  --bubble-bg: color-mix(in srgb, var(--surface-sunken) 50%, var(--reader-bg));
+  --bubble-border: var(--border-light);
 
   // Deep wall: the rail, the topbar and the porch footer are always dark
   --hearth-bg: #{$pine-800};
@@ -158,6 +172,10 @@ $pine-900: #0d1712;
   --success: #7cc4a6;
   --success-soft: rgba(124, 196, 166, 0.12);
   --focus-ring: 0 0 0 3px rgba(232, 118, 62, 0.4);
+
+  // At night the surface lifts slightly off the leaf rather than sinking into it
+  --bubble-bg: color-mix(in srgb, var(--surface-hover) 60%, var(--reader-bg));
+  --bubble-border: var(--border-light);
 
   --hearth-bg: #{$pine-900};
   --hearth-border: #213026;
@@ -215,4 +233,22 @@ $pine-900: #0d1712;
 
 [data-theme='dark'] {
   @include dark-theme;
+}
+
+// Chat text size and density: set on <html> from the person's own preferences (lib/prefs.js).
+// Declared after `:root` so they win at equal specificity. Medium and comfortable are the defaults
+// above, so those two attribute values need no rule.
+[data-text-size='sm'] {
+  --chat-size: 0.9375rem;
+}
+
+[data-text-size='lg'] {
+  --chat-size: 1.1rem;
+}
+
+[data-density='compact'] {
+  --chat-line: 1.5;
+  --turn-gap: var(--space-2);
+  --turn-pad-y: var(--space-2);
+  --turn-pad-x: var(--space-3);
 }

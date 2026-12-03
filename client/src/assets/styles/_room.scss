@@ -271,8 +271,11 @@ li.rail-item {
   }
 }
 
-// The flyout: a popover beside the cog or chip; a bottom sheet on a phone. Teleported to <body>.
-.room-flyout-scrim {
+// The flyout: a popover beside its button; a bottom sheet on a phone. Teleported to <body>.
+// Two share this shell: the room's ("About this room", RoomControls) and the reader's own Display
+// settings (`.prefs-*`, DisplaySettings.vue), which opens upward from the rail's foot.
+.room-flyout-scrim,
+.prefs-scrim {
   display: none;
 
   @include phone {
@@ -284,7 +287,8 @@ li.rail-item {
   }
 }
 
-.room-flyout {
+.room-flyout,
+.prefs-flyout {
   position: fixed;
   left: var(--space-4);
   right: var(--space-4);
@@ -311,7 +315,8 @@ li.rail-item {
   }
 }
 
-.room-flyout-head {
+.room-flyout-head,
+.prefs-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -326,7 +331,8 @@ li.rail-item {
   }
 }
 
-.room-flyout-title {
+.room-flyout-title,
+.prefs-title {
   margin: 0;
   font-family: var(--font-display);
   font-size: 1.125rem;
@@ -375,7 +381,9 @@ li.rail-item {
 }
 
 // ===========================================================================
-// Turn timeline: one leaf, read top to bottom. Turns are pages, not bubbles.
+// Turn timeline: one leaf, read top to bottom. Each turn is a faint rounded surface on the leaf, not a
+// hairline-divided row. A person's consecutive turns share one byline (`.is-continued`). Size and
+// spacing come from the reader's own display preferences (--chat-*, --turn-*; see _tokens.scss).
 // ===========================================================================
 
 .turn-list {
@@ -388,7 +396,7 @@ li.rail-item {
 // A passage between days: hairline, doorway, date, hairline
 .turn-day {
   gap: var(--space-2);
-  margin: var(--space-6) 0 var(--space-2);
+  margin: var(--space-5) 0 var(--space-1);
 
   .doorway {
     color: var(--text-muted);
@@ -399,36 +407,105 @@ li.rail-item {
   }
 }
 
+// The row only places the turn; `.turn-main` is the surface. Rows hug their text (a one-word reply is a
+// small bubble) up to the width of the leaf.
 .turn-row {
   position: relative;
-  padding: var(--space-5) var(--leaf-pad);
-  margin-inline: calc(-1 * var(--leaf-pad));
+  width: fit-content;
+  min-width: min(100%, 12rem);
+  max-width: 100%;
+  margin-top: var(--turn-gap);
   scroll-margin: var(--space-6);
-  transition: background-color 0.6s var(--ease);
+  // Vertical scrolling stays the browser's; a horizontal drag reaches swipe-to-reply (lib/swipe-reply.js)
+  touch-action: pan-y;
 
-  // A hairline between voices; the day passage already divides days
-  & + & {
-    border-top: 1px solid var(--border-light);
+  // One person speaking again straight away sits close under their last turn
+  &.is-continued {
+    margin-top: var(--turn-gap-tight);
+  }
+
+  &:first-child,
+  .turn-day + & {
+    margin-top: 0;
   }
 
   &.is-optimistic {
     opacity: 0.6;
   }
 
-  &.is-highlighted {
-    background: var(--primary-soft);
+  // The arrow a swipe reveals. The bubble is opaque and covers it at rest.
+  &::before {
+    content: '↩';
+    // Decorative: the empty alt keeps the arrow out of the accessibility tree (the plain line above is
+    // the fallback for browsers that do not read the alt syntax)
+    content: '↩' / '';
+    position: absolute;
+    top: 50%;
+    left: var(--space-2);
+    z-index: 0;
+    font-size: 1.25rem;
+    line-height: 1;
+    color: var(--primary);
+    opacity: var(--swipe-progress, 0);
+    translate: 0 -50%;
+    pointer-events: none;
+  }
+
+  // Tools show on hover or keyboard focus, never in the layout: they float over the bubble's corner
+  &:focus-within .turn-tools {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   @include can-hover {
-    &:hover .turn-actions,
-    &:focus-within .turn-actions {
+    &:hover .turn-tools {
       opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  // No hover on a touch screen: tap a turn to bring its tools up (RoomTimeline sets `is-tools-open`)
+  @include no-hover {
+    &.is-tools-open .turn-tools {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  &[data-swiping] {
+    .turn-main {
+      transition: none;
+    }
+
+    .turn-tools {
+      opacity: 0;
     }
   }
 }
 
+// The turn itself. A pinch of the author's signature hue tints the surface (hue says who, never what
+// kind); your own turns take the clay door's tint instead, so you can find yourself at a glance.
 .turn-main {
+  position: relative;
+  z-index: 1;
   min-width: 0;
+  padding: var(--turn-pad-y) var(--turn-pad-x);
+  font-size: var(--chat-size);
+  background: color-mix(in srgb, var(--sig, var(--bubble-bg)) 7%, var(--bubble-bg));
+  border: 1px solid var(--bubble-border);
+  border-radius: var(--radius-lg);
+  transform: translateX(var(--swipe-x, 0px));
+  transition:
+    transform var(--duration) var(--ease),
+    box-shadow 0.6s var(--ease);
+
+  .is-own & {
+    background: color-mix(in srgb, var(--primary) 8%, var(--bubble-bg));
+  }
+
+  .is-highlighted & {
+    box-shadow: 0 0 0 2px var(--primary);
+  }
 }
 
 // The byline: mark, name in the house voice and the inhabitant's own hue, then quiet facts.
@@ -438,8 +515,8 @@ li.rail-item {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  margin-bottom: var(--space-3);
-  font-size: 0.875rem;
+  margin-bottom: calc(var(--turn-pad-y) * 0.6);
+  font-size: calc(var(--chat-size) * 0.8125);
   line-height: 1.4;
   color: var(--text-muted);
 }
@@ -447,7 +524,7 @@ li.rail-item {
 .turn-author {
   font-family: var(--font-display);
   font-size-adjust: none;
-  font-size: 1.1rem;
+  font-size: var(--chat-size);
   font-weight: 650;
   letter-spacing: -0.01em;
   line-height: 1.2;
@@ -469,7 +546,16 @@ li.rail-item {
 
 .turn-seq {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: 0.92em;
+}
+
+// Receipts are the house's disclosure, so the way to one is always on screen: a small muted word at
+// the byline's right edge, never hover-only. (Every AI turn keeps its own byline for exactly this.)
+.turn-receipt {
+  margin-left: auto;
+  margin-block: -0.2rem;
+  padding: 0.15rem 0.45rem;
+  font-size: inherit;
 }
 
 .turn-reply-anchor {
@@ -503,9 +589,33 @@ li.rail-item {
 }
 
 .turn-invoked {
-  margin-top: var(--space-1);
-  font-size: 0.8125rem;
+  margin: var(--space-1) 0 0;
+  font-size: calc(var(--chat-size) * 0.8125);
   color: var(--text-muted);
+}
+
+// The text of a turn: `.prose` at the reader's chat size and line height. Headings scale with it
+// (relative, not the fixed rem sizes `.prose` uses on House pages) so a small setting stays small.
+.turn-body {
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
+
+  > :first-child {
+    margin-top: 0;
+  }
+
+  h1 {
+    font-size: 1.35em;
+  }
+
+  h2 {
+    font-size: 1.2em;
+  }
+
+  h3,
+  h4 {
+    font-size: 1.08em;
+  }
 }
 
 // A sealed reading is a closed door: the doorway plaque sits at its left with a knob.
@@ -547,18 +657,47 @@ li.rail-item {
   }
 }
 
-// Visible at rest, quietly; fully present on hover or focus
-.turn-actions {
+// The turn's tools: a small pill that floats over the bubble's top-right corner, so it costs no layout
+// space. Hover or keyboard focus brings it up on a desktop; a tap does on a touch screen (see `.turn-row`).
+// It holds what is not worth a permanent line: Reply, and the turn's time and number (the number is
+// always reachable here, even with "Show turn numbers" off). Tabbable while transparent, so focus
+// reveals it.
+.turn-tools {
+  position: absolute;
+  top: -0.85rem;
+  right: var(--space-3);
+  z-index: 2;
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-1);
-  margin-top: var(--space-3);
-  margin-left: calc(-1 * var(--space-2));
+  padding: 0.1rem 0.15rem 0.1rem var(--space-2);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 0 var(--border);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration) var(--ease);
 
-  @include can-hover {
-    opacity: 0.6;
-    transition: opacity var(--duration) var(--ease);
+  .icon-btn {
+    width: 1.75rem;
+    height: 1.75rem;
+
+    @include no-hover {
+      width: 2.25rem;
+      height: 2.25rem;
+    }
   }
+}
+
+.turn-tools-meta {
+  white-space: nowrap;
+}
+
+.turn-tools-seq {
+  font-family: var(--font-mono);
 }
 
 .turn-attachments {
@@ -643,7 +782,7 @@ li.rail-item {
   border-radius: 0 var(--radius) var(--radius) 0;
 
   .prose {
-    font-size: 1rem;
+    font-size: calc(var(--chat-size) * 0.95);
   }
 }
 
@@ -713,8 +852,8 @@ li.rail-item {
   padding: var(--space-3) var(--space-4) var(--space-2);
   font-family: var(--font-read);
   font-size-adjust: none;
-  font-size: 1.1rem;
-  line-height: 1.7;
+  font-size: var(--chat-size);
+  line-height: var(--chat-line);
   color: var(--text);
   background: transparent;
   border: 0;
@@ -1305,4 +1444,55 @@ li.rail-item {
   font-size: 0.75rem;
   color: var(--text-muted);
   overflow-wrap: anywhere;
+}
+
+// ===========================================================================
+// Display settings: the reader's own look (DisplaySettings.vue, in the rail's foot)
+// The flyout shell is shared with the room's (`.room-flyout`, above); only the contents are here.
+// ===========================================================================
+
+// The divider lives on a plain wrapper, with the <fieldset> inside it stripped bare. A fieldset's own
+// edge starts at the middle of its <legend>, so a border on it is drawn straight through the label.
+.prefs-group {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-light);
+}
+
+.prefs-fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.prefs-label {
+  padding: 0;
+  margin-bottom: var(--space-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.prefs-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+
+  // The radio is visually hidden inside its chip; give the chip the focus ring instead
+  .chip {
+    cursor: pointer;
+
+    &:has(input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+  }
+}
+
+.prefs-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-light);
 }

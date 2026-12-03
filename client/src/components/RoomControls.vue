@@ -2,13 +2,17 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { globalState } from '../lib/state.js';
 import { startRoomCall } from '../lib/webrtc-peer.js';
+import { weaveLabel } from '../lib/turn-display.js';
 import AppIcon from './AppIcon.vue';
 
 /**
- * What a room lets you do besides talk: start a call, and a cog whose flyout holds the rest (the
- * room's purpose, the copy & paste packet, quick House Memory). Used in the room strip on tablet and
- * desktop and, `compact`, in the phone topbar. The flyout is a popover beside the cog, and a bottom
- * sheet on a phone.
+ * What a room lets you do besides talk: start a call, and an "About this room" button whose flyout
+ * holds the rest (the room's purpose, the copy & paste packet, quick House Memory). Used in the room
+ * strip on tablet and desktop and, `compact`, in the phone topbar. The flyout is a popover beside the
+ * button, and a bottom sheet on a phone.
+ *
+ * This is about the *room*. How the house looks to you (theme, text size, density, turn numbers) is
+ * personal, not the room's, and lives behind the gear in the rail's foot (DisplaySettings.vue).
  *
  * Rooms are always on authorized auto: every turn is offered to the AIs, and the room stops itself
  * after a few AI turns in a row until a person speaks. There is nothing to choose, so the only
@@ -43,7 +47,8 @@ const weavingLine = computed(() => {
   const lease = props.room.activeWeaveLease;
   if (!lease) return '';
   const name = lease.inhabitant?.name ?? lease.inhabitantName ?? 'Someone';
-  return `${name} is reading and summarizing turns #${lease.fromSeq}–#${lease.toSeq}`;
+  // Turn numbers are only quoted when the reader has chosen to see them
+  return weaveLabel({ name, fromSeq: lease.fromSeq, toSeq: lease.toSeq, showNumbers: ui.turnNumbers });
 });
 const waitingLine = computed(() => (props.room.paused ? 'The AIs are waiting for a person to speak' : ''));
 
@@ -139,11 +144,11 @@ onBeforeUnmount(() => {
         :class="{ 'is-active': open }"
         aria-haspopup="dialog"
         :aria-expanded="open"
-        title="Room settings"
-        aria-label="Room settings"
+        title="About this room"
+        aria-label="About this room"
         @click="toggle"
       >
-        <AppIcon name="cog" />
+        <AppIcon name="info" />
       </button>
     </div>
 
@@ -155,7 +160,7 @@ onBeforeUnmount(() => {
         class="room-flyout"
         :style="pos ? { top: pos.top, left: pos.left, width: pos.width } : undefined"
         role="dialog"
-        :aria-label="`${room.name} settings`"
+        :aria-label="`About ${room.name}`"
       >
         <div class="room-flyout-head">
           <div class="room-flyout-who">
@@ -164,7 +169,7 @@ onBeforeUnmount(() => {
             <p v-if="waitingLine" class="meta is-held" aria-live="polite">{{ waitingLine }}</p>
             <p v-if="weavingLine" class="meta" aria-live="polite">{{ weavingLine }}</p>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close room settings" @click="close(true)">
+          <button type="button" class="icon-btn" aria-label="Close" @click="close(true)">
             <AppIcon name="close" />
           </button>
         </div>

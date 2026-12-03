@@ -39,3 +39,10 @@ $bp-desktop: 1100px;
     @content;
   }
 }
+
+// The complement of can-hover: a touch screen, or anything whose main pointer cannot hover
+@mixin no-hover {
+  @media (hover: none), (pointer: coarse) {
+    @content;
+  }
+}

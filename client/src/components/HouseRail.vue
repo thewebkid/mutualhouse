@@ -15,6 +15,7 @@ import AppIcon from './AppIcon.vue';
 import HelpTip from './HelpTip.vue';
 import InhabitantMark from './InhabitantMark.vue';
 import DepartAiModal from './DepartAiModal.vue';
+import DisplaySettings from './DisplaySettings.vue';
 import InhabitantProfileModal from './InhabitantProfileModal.vue';
 import WelcomeAiModal from './WelcomeAiModal.vue';
 
@@ -517,15 +518,21 @@ function inhabitantTitle(inh) {
   </div>
 
   <div class="rail-foot row row--between">
-    <span class="meta">{{ globalState.currentUser?.email }}</span>
-    <button
-      type="button"
-      class="icon-btn"
-      :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
-      @click="toggleTheme"
-    >
-      <AppIcon :name="isDark ? 'sun' : 'moon'" />
-    </button>
+    <span class="meta rail-foot-email" :title="globalState.currentUser?.email">{{ globalState.currentUser?.email }}</span>
+    <!-- You-scoped controls live here beside your name: the one-tap theme flip, and the gear for the
+         rest of how the house looks to you. The room's own tools are "About this room" in its strip. -->
+    <span class="rail-foot-tools">
+      <button
+        type="button"
+        class="icon-btn"
+        :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
+        :title="isDark ? 'Light theme' : 'Dark theme'"
+        @click="toggleTheme"
+      >
+        <AppIcon :name="isDark ? 'sun' : 'moon'" />
+      </button>
+      <DisplaySettings />
+    </span>
   </div>
 
   <Teleport to="body">
@@ -602,5 +609,11 @@ function inhabitantTitle(inh) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.rail-foot-tools {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
 }
 </style>

@@ -1,5 +1,6 @@
 import { shallowRef, watch } from 'vue';
 import { globalState } from './state.js';
+import { applyDisplayAttributes } from './prefs.js';
 
 /**
  * Desktop pop-out for the Call Theater.
@@ -119,7 +120,7 @@ function onPopupGone() {
 function prepareDocument(win) {
   const doc = win.document;
   doc.title = 'Call · Mutual House';
-  doc.documentElement.setAttribute('data-theme', globalState.ui.theme);
+  applyDisplayAttributes(doc.documentElement, globalState.ui);
   doc.documentElement.lang = document.documentElement.lang || 'en';
 
   const viewport = doc.createElement('meta');
@@ -143,11 +144,12 @@ function prepareDocument(win) {
   return root;
 }
 
-// Keep the popup's theme in step with the main window's
+// Keep the popup's look (theme, text size, density) in step with the main window's. Its chat drawer is
+// the same timeline, so it should read the way the person asked for it to.
 watch(
-  () => globalState.ui.theme,
-  (theme) => {
-    if (_win && !_win.closed) _win.document.documentElement.setAttribute('data-theme', theme);
+  () => [globalState.ui.theme, globalState.ui.textSize, globalState.ui.density],
+  () => {
+    if (_win && !_win.closed) applyDisplayAttributes(_win.document.documentElement, globalState.ui);
   }
 );
 

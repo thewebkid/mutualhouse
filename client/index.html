@@ -22,17 +22,34 @@
     />
 
     <script>
-      // Apply the saved theme before first paint so dark-mode visitors never see a pale flash.
+      // Apply the saved look before first paint so dark-mode visitors never see a pale flash and a
+      // text-size choice never visibly jumps. Reads the same `mh-prefs` object as client/src/lib/prefs.js
+      // (keep the two in step), falling back to the old single `mh-theme` value.
       (function () {
+        var root = document.documentElement;
         try {
-          var saved = localStorage.getItem('mh-theme');
+          var prefs = {};
+          try {
+            prefs = JSON.parse(localStorage.getItem('mh-prefs')) || {};
+          } catch (e) {}
+          var mode = prefs.themeMode;
+          if (mode !== 'light' && mode !== 'dark' && mode !== 'system') {
+            var legacy = localStorage.getItem('mh-theme');
+            mode = legacy === 'light' || legacy === 'dark' ? legacy : 'system';
+          }
           var theme =
-            saved === 'light' || saved === 'dark'
-              ? saved
-              : window.matchMedia('(prefers-color-scheme: dark)').matches
+            mode === 'system'
+              ? window.matchMedia('(prefers-color-scheme: dark)').matches
                 ? 'dark'
-                : 'light';
-          document.documentElement.setAttribute('data-theme', theme);
+                : 'light'
+              : mode;
+          root.setAttribute('data-theme', theme);
+          if (prefs.textSize === 'sm' || prefs.textSize === 'md' || prefs.textSize === 'lg') {
+            root.setAttribute('data-text-size', prefs.textSize);
+          }
+          if (prefs.density === 'comfortable' || prefs.density === 'compact') {
+            root.setAttribute('data-density', prefs.density);
+          }
         } catch (e) {}
       })();
     </script>
