@@ -1,4 +1,10 @@
 import { reactive } from 'vue';
+import { applyDisplayAttributes, loadPrefs, normalizePrefs, resolveTheme, savePrefs } from './prefs.js';
+
+const browserStorage = typeof localStorage !== 'undefined' ? localStorage : null;
+const systemDark =
+  typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+const savedPrefs = loadPrefs(browserStorage);
 
 /**
  * Central reactive application state (`becise` `globalState` heritage).
@@ -19,7 +25,13 @@ export const globalState = reactive({
 
   // Responsive UI & Inspector state
   ui: {
-    theme: getInitialTheme(), // 'light' | 'dark'
+    // Display preferences (this device only; see lib/prefs.js). `theme` is what is showing right now;
+    // `themeMode` is what the person chose, which may be 'system'.
+    theme: resolveTheme(savedPrefs.themeMode, systemDark?.matches), // 'light' | 'dark'
+    themeMode: savedPrefs.themeMode, // 'light' | 'dark' | 'system'
+    textSize: savedPrefs.textSize, // 'sm' | 'md' | 'lg'
+    density: savedPrefs.density, // 'comfortable' | 'compact'
+    turnNumbers: savedPrefs.turnNumbers, // show #seq in every byline
     mobileNavOpen: false,
     inspectorTab: null, // null | 'receipt' | 'packet' | 'memory' | 'inhabitants'
     inspectedTurnId: null,
@@ -79,31 +91,49 @@ export const globalState = reactive({
   },
 });
 
-function getInitialTheme() {
-  if (typeof localStorage !== 'undefined') {
-    const saved = localStorage.getItem('mh-theme');
-    if (saved === 'light' || saved === 'dark') return saved;
-  }
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
-  }
-  return 'light';
+function currentPrefs() {
+  const ui = globalState.ui;
+  return { themeMode: ui.themeMode, textSize: ui.textSize, density: ui.density, turnNumbers: ui.turnNumbers };
 }
 
-export function setTheme(nextTheme) {
-  const theme = nextTheme === 'dark' ? 'dark' : 'light';
-  globalState.ui.theme = theme;
+/** Re-derives the resolved theme and puts the look on <html>. Cheap; safe to call any time. */
+function syncDisplay() {
+  const ui = globalState.ui;
+  ui.theme = resolveTheme(ui.themeMode, systemDark?.matches);
   if (typeof document !== 'undefined') {
-    document.documentElement.setAttribute('data-theme', theme);
-  }
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('mh-theme', theme);
+    applyDisplayAttributes(document.documentElement, ui);
   }
 }
 
+/** Changes one display preference, applies it at once and remembers it on this device. */
+export function setDisplayPref(key, value) {
+  const next = normalizePrefs({ ...currentPrefs(), [key]: value });
+  Object.assign(globalState.ui, next);
+  syncDisplay();
+  savePrefs(browserStorage, next);
+}
+
+export function resetDisplayPrefs() {
+  const next = normalizePrefs(null);
+  Object.assign(globalState.ui, next);
+  syncDisplay();
+  savePrefs(browserStorage, next);
+}
+
+/** Kept for callers that think in light/dark: an explicit choice, same as picking it in Display. */
+export function setTheme(nextTheme) {
+  setDisplayPref('themeMode', nextTheme === 'dark' ? 'dark' : 'light');
+}
+
+/** The one-tap sun/moon button: flips whatever is showing, and from then on stays put. */
 export function toggleTheme() {
   setTheme(globalState.ui.theme === 'dark' ? 'light' : 'dark');
 }
+
+// "Match my device" follows the system as it changes (sunset, a laptop's own schedule)
+systemDark?.addEventListener?.('change', () => {
+  if (globalState.ui.themeMode === 'system') syncDisplay();
+});
 
 export function getActiveRoom() {
   if (!globalState.activeHouse) return null;
@@ -204,5 +234,5 @@ export function clearBanners() {
 
 if (typeof window !== 'undefined') {
   window.globalState = globalState;
-  document.documentElement.setAttribute('data-theme', globalState.ui.theme);
+  syncDisplay();
 }

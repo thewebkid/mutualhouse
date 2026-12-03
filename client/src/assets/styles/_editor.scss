@@ -116,8 +116,9 @@
     padding: var(--space-3) var(--space-4) var(--space-2);
     font-family: var(--font-read);
     font-size-adjust: none;
-    font-size: 1.1rem;
-    line-height: 1.7;
+    // Follows the reader's chat size and density, same as the turns above it
+    font-size: var(--chat-size);
+    line-height: var(--chat-line);
     color: var(--text);
 
     p {

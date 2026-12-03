@@ -19,6 +19,8 @@ import {
 import { COOLDOWN_MS, MAX_TURNS, RESTING_TURNS, sentinelIndex } from '../lib/timeline-buffer.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { signatureStyle } from '../lib/signature.js';
+import { createSwipeReply } from '../lib/swipe-reply.js';
+import { canInspectTurn, unmentionedNames } from '../lib/turn-display.js';
 import AppIcon from './AppIcon.vue';
 import InhabitantMark from './InhabitantMark.vue';
 
@@ -86,10 +88,10 @@ function excerpt(text = '', n = 120) {
   return clean.length > n ? `${clean.slice(0, n)}…` : clean || '(attachment)';
 }
 
+// Only the names the body does not already show as a mention pill
 function invokedNames(turn) {
-  return turn.invokedInhabitantIds
-    .map((id) => props.house.getInhabitant(id)?.name)
-    .filter(Boolean)
+  const names = turn.invokedInhabitantIds.map((id) => props.house.getInhabitant(id)?.name).filter(Boolean);
+  return unmentionedNames(names, turn.body)
     .map((n) => `@${n}`)
     .join(' ');
 }
@@ -101,10 +103,6 @@ function sealLabel(turn) {
   return seal.isSealed ? 'Sealed reading' : 'Unveiled reading';
 }
 
-function canInspect(turn) {
-  return Boolean(turn.readReceiptId || turn.author?.isAi);
-}
-
 function transcriptFor(turn) {
   const audio = turn.attachments.find((a) => a.isAudio && a.transcriptText);
   if (audio) return null;
@@ -113,6 +111,30 @@ function transcriptFor(turn) {
 
 function reply(turn) {
   ui.replyingToTurnId = turn.id;
+  toolsOpenId.value = null;
+}
+
+// Touch: swipe a turn to the right to reply; tap one to bring up its tools (a desktop has hover for that)
+const swipe = createSwipeReply({
+  onReply(turnId) {
+    const turn = visibleTurns.value.find((t) => t.id === turnId);
+    if (turn && !turn._optimistic) reply(turn);
+  },
+});
+
+const toolsOpenId = ref(null);
+
+function onListClick(ev) {
+  if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  const row = ev.target.closest?.('.turn-row[data-turn-id]');
+  if (!row) {
+    toolsOpenId.value = null;
+    return;
+  }
+  // Links, buttons, players and a text selection keep their own taps
+  if (ev.target.closest('a, button, audio, video, input, textarea, .turn-tools')) return;
+  if (window.getSelection?.()?.toString()) return;
+  toolsOpenId.value = toolsOpenId.value === row.dataset.turnId ? null : row.dataset.turnId;
 }
 
 function inspect(turn) {
@@ -335,6 +357,7 @@ watch(
   (room) => {
     const previous = releaseWindow;
     releaseWindow = null;
+    toolsOpenId.value = null;
     openRoom(room, previous);
   }
 );
@@ -433,7 +456,16 @@ onBeforeUnmount(() => {
       <button type="button" class="quiet-btn" @click="openHouseOnboarding()">Walk me through the house</button>
     </div>
 
-    <ol v-if="entries.length" ref="list" class="turn-list leaf">
+    <ol
+      v-if="entries.length"
+      ref="list"
+      class="turn-list leaf"
+      @pointerdown="swipe.down"
+      @pointermove="swipe.move"
+      @pointerup="swipe.up"
+      @pointercancel="swipe.cancel"
+      @click="onListClick"
+    >
       <template v-for="entry in entries" :key="entry.key">
         <li v-if="entry.day" class="divider-label turn-day" role="separator">
           <span class="doorway" aria-hidden="true"></span>{{ entry.day }}
@@ -442,12 +474,14 @@ onBeforeUnmount(() => {
         <li
           v-else
           :id="`turn-${entry.turn.id}`"
+          :data-turn-id="entry.turn.id"
           class="turn-row"
           :style="signatureStyle(entry.turn.author)"
           :class="{
             'is-ai': entry.turn.author?.isAi,
             'is-optimistic': entry.turn._optimistic,
             'is-highlighted': highlightedId === entry.turn.id,
+            'is-tools-open': toolsOpenId === entry.turn.id,
           }"
         >
           <article class="turn-main">
@@ -458,14 +492,26 @@ onBeforeUnmount(() => {
                 {{ entry.turn.contributionKind }}
               </span>
               <span v-if="entry.turn.packetDrift" class="badge badge--warn" title="The pasted receipt fence was modified">drift</span>
+              <span v-if="entry.turn.sealId" class="badge badge--accent">
+                <AppIcon name="seal" /> {{ sealLabel(entry.turn) }}
+              </span>
               <span class="turn-facts">
                 <span v-if="entry.turn.author?.isAi">{{ entry.turn.author.provider }}</span>
                 <span v-if="entry.turn.origin === 'imported'">imported</span>
                 <time :datetime="entry.turn.createdAt" :title="entry.turn.createdAt">
                   {{ formatShortTime(entry.turn.createdAt) }}
                 </time>
-                <span class="turn-seq">#{{ entry.turn.seq }}</span>
+                <span v-if="ui.turnNumbers" class="turn-seq">#{{ entry.turn.seq }}</span>
               </span>
+              <button
+                v-if="!entry.turn._optimistic && canInspectTurn(entry.turn)"
+                type="button"
+                class="quiet-btn turn-receipt"
+                title="Inspect this turn's receipt"
+                @click="inspect(entry.turn)"
+              >
+                <AppIcon name="receipt" /> Receipt
+              </button>
             </header>
 
             <a
@@ -489,7 +535,7 @@ onBeforeUnmount(() => {
             <template v-else>
               <div
                 v-if="entry.turn.body"
-                class="prose"
+                class="prose turn-body"
                 v-html="renderMarkdown(entry.turn.body, { mentions: house.inhabitants })"
               ></div>
 
@@ -532,19 +578,23 @@ onBeforeUnmount(() => {
             <p v-if="entry.turn.invokedInhabitantIds.length && invokedNames(entry.turn)" class="turn-invoked">
               → {{ invokedNames(entry.turn) }}
             </p>
-
-            <div v-if="!entry.turn._optimistic" class="turn-actions">
-              <button type="button" class="quiet-btn" @click="reply(entry.turn)">
-                <AppIcon name="reply" /> Reply
-              </button>
-              <button v-if="canInspect(entry.turn)" type="button" class="quiet-btn" @click="inspect(entry.turn)">
-                <AppIcon name="receipt" /> Inspect Receipt
-              </button>
-              <span v-if="entry.turn.sealId" class="badge badge--accent">
-                <AppIcon name="seal" /> {{ sealLabel(entry.turn) }}
-              </span>
-            </div>
           </article>
+
+          <!-- Floats over the row's top edge: no layout space. Hover or focus (desktop), tap (touch). -->
+          <div v-if="!entry.turn._optimistic" class="turn-tools" role="group" aria-label="Turn actions">
+            <span v-if="!ui.turnNumbers" class="turn-tools-meta">
+              <span class="turn-tools-seq" title="Turn number">#{{ entry.turn.seq }}</span>
+            </span>
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              :title="`Reply to ${authorLabel(entry.turn)}`"
+              :aria-label="`Reply to ${authorLabel(entry.turn)}`"
+              @click="reply(entry.turn)"
+            >
+              <AppIcon name="reply" />
+            </button>
+          </div>
         </li>
       </template>
     </ol>
