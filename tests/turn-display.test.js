@@ -1,11 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import {
-  GROUP_WINDOW_MS,
-  canInspectTurn,
-  isContinuation,
-  unmentionedNames,
-  weaveLabel,
-} from '../client/src/lib/turn-display.js';
+import { canInspectTurn, unmentionedNames, weaveLabel } from '../client/src/lib/turn-display.js';
 import {
   SWIPE_MAX,
   SWIPE_TRIGGER,
@@ -15,78 +9,6 @@ import {
   swipeProgress,
   swipeTravel,
 } from '../client/src/lib/swipe-reply.js';
-
-const T0 = Date.parse('2026-12-02T19:00:00.000Z');
-const at = (ms) => new Date(T0 + ms).toISOString();
-
-function turn(overrides = {}) {
-  return {
-    id: 't1',
-    authorId: 'ron',
-    author: { id: 'ron', isAi: false },
-    createdAt: at(0),
-    contributionKind: 'turn',
-    ...overrides,
-  };
-}
-
-describe('isContinuation (sharing the byline above)', () => {
-  const prev = turn({ id: 'a' });
-
-  it('groups the same person speaking again within five minutes', () => {
-    expect(isContinuation(prev, turn({ id: 'b', createdAt: at(60_000) }))).toBe(true);
-    expect(isContinuation(prev, turn({ id: 'b', createdAt: at(GROUP_WINDOW_MS) }))).toBe(true);
-  });
-
-  it('does not group past the window, across people, or with nothing above', () => {
-    expect(isContinuation(prev, turn({ createdAt: at(GROUP_WINDOW_MS + 1) }))).toBe(false);
-    expect(isContinuation(prev, turn({ authorId: 'sam', author: { id: 'sam', isAi: false } }))).toBe(false);
-    expect(isContinuation(null, turn())).toBe(false);
-  });
-
-  it('does not group across a day change', () => {
-    const late = turn({ createdAt: '2026-12-02T23:59:30.000Z' });
-    const next = turn({ createdAt: '2026-12-03T00:00:10.000Z' });
-    expect(isContinuation(late, next)).toBe(false);
-  });
-
-  it('does not group a turn that arrives before the one above it', () => {
-    expect(isContinuation(prev, turn({ createdAt: at(-1000) }))).toBe(false);
-  });
-
-  it('does not group when the date is missing or unparseable', () => {
-    expect(isContinuation(turn({ createdAt: undefined }), turn({ createdAt: undefined }))).toBe(false);
-    expect(isContinuation(turn({ createdAt: 'soon' }), turn({ createdAt: 'later' }))).toBe(false);
-  });
-
-  it('keeps turn numbers honest: showing them turns grouping off', () => {
-    const next = turn({ createdAt: at(1000) });
-    expect(isContinuation(prev, next, { showNumbers: false })).toBe(true);
-    expect(isContinuation(prev, next, { showNumbers: true })).toBe(false);
-  });
-
-  it('never hides a byline that carries information', () => {
-    const base = { createdAt: at(1000) };
-    expect(isContinuation(prev, turn({ ...base, contributionKind: 'proposal' }))).toBe(false);
-    expect(isContinuation(prev, turn({ ...base, packetDrift: true }))).toBe(false);
-    expect(isContinuation(prev, turn({ ...base, sealId: 's1' }))).toBe(false);
-    expect(isContinuation(prev, turn({ ...base, sealedStub: true }))).toBe(false);
-    expect(isContinuation(prev, turn({ ...base, origin: 'imported' }))).toBe(false);
-  });
-
-  it('does not group under a sealed stub', () => {
-    expect(isContinuation(turn({ sealedStub: true }), turn({ createdAt: at(1000) }))).toBe(false);
-  });
-
-  it('never groups an AI turn: its byline is where its receipt lives', () => {
-    const ai = { authorId: 'doc', author: { id: 'doc', isAi: true } };
-    expect(isContinuation(turn({ ...ai }), turn({ ...ai, createdAt: at(1000) }))).toBe(false);
-  });
-
-  it('never groups a turn that has a read receipt', () => {
-    expect(isContinuation(prev, turn({ createdAt: at(1000), readReceiptId: 'r1' }))).toBe(false);
-  });
-});
 
 describe('canInspectTurn', () => {
   it('is true for AI turns and anything with a receipt', () => {

@@ -381,9 +381,10 @@ li.rail-item {
 }
 
 // ===========================================================================
-// Turn timeline: one leaf, read top to bottom. Each turn is a faint rounded surface on the leaf, not a
-// hairline-divided row. A person's consecutive turns share one byline (`.is-continued`). Size and
-// spacing come from the reader's own display preferences (--chat-*, --turn-*; see _tokens.scss).
+// Turn timeline: one leaf, read top to bottom. Turns are pages, not bubbles: full-width rows with a
+// hairline between voices. (Rounded bubbles were tried and backed out: they squeezed voice notes and
+// files and read heavier than the page.) Size and spacing come from the reader's own display
+// preferences (--chat-*, --turn-*; see _tokens.scss).
 // ===========================================================================
 
 .turn-list {
@@ -396,7 +397,7 @@ li.rail-item {
 // A passage between days: hairline, doorway, date, hairline
 .turn-day {
   gap: var(--space-2);
-  margin: var(--space-5) 0 var(--space-1);
+  margin: var(--space-6) 0 var(--space-2);
 
   .doorway {
     color: var(--text-muted);
@@ -407,33 +408,30 @@ li.rail-item {
   }
 }
 
-// The row only places the turn; `.turn-main` is the surface. Rows hug their text (a one-word reply is a
-// small bubble) up to the width of the leaf.
+// The full-width row. Its vertical padding is the reader's spacing preference.
 .turn-row {
   position: relative;
-  width: fit-content;
-  min-width: min(100%, 12rem);
-  max-width: 100%;
-  margin-top: var(--turn-gap);
+  padding: var(--turn-pad-y) var(--leaf-pad);
+  margin-inline: calc(-1 * var(--leaf-pad));
   scroll-margin: var(--space-6);
   // Vertical scrolling stays the browser's; a horizontal drag reaches swipe-to-reply (lib/swipe-reply.js)
   touch-action: pan-y;
+  transition: background-color 0.6s var(--ease);
 
-  // One person speaking again straight away sits close under their last turn
-  &.is-continued {
-    margin-top: var(--turn-gap-tight);
-  }
-
-  &:first-child,
-  .turn-day + & {
-    margin-top: 0;
+  // A hairline between voices; the day passage already divides days
+  & + & {
+    border-top: 1px solid var(--border-light);
   }
 
   &.is-optimistic {
     opacity: 0.6;
   }
 
-  // The arrow a swipe reveals. The bubble is opaque and covers it at rest.
+  &.is-highlighted {
+    background: var(--primary-soft);
+  }
+
+  // The arrow a swipe reveals in the gutter as the turn is dragged right
   &::before {
     content: '↩';
     // Decorative: the empty alt keeps the arrow out of the accessibility tree (the plain line above is
@@ -442,7 +440,6 @@ li.rail-item {
     position: absolute;
     top: 50%;
     left: var(--space-2);
-    z-index: 0;
     font-size: 1.25rem;
     line-height: 1;
     color: var(--primary);
@@ -451,7 +448,7 @@ li.rail-item {
     pointer-events: none;
   }
 
-  // Tools show on hover or keyboard focus, never in the layout: they float over the bubble's corner
+  // Tools show on hover or keyboard focus, never in the layout: they float over the row's top edge
   &:focus-within .turn-tools {
     opacity: 1;
     pointer-events: auto;
@@ -483,29 +480,12 @@ li.rail-item {
   }
 }
 
-// The turn itself. A pinch of the author's signature hue tints the surface (hue says who, never what
-// kind); your own turns take the clay door's tint instead, so you can find yourself at a glance.
+// The turn's content. It is what slides under a swipe (the row's hairline and background stay put).
 .turn-main {
-  position: relative;
-  z-index: 1;
   min-width: 0;
-  padding: var(--turn-pad-y) var(--turn-pad-x);
   font-size: var(--chat-size);
-  background: color-mix(in srgb, var(--sig, var(--bubble-bg)) 7%, var(--bubble-bg));
-  border: 1px solid var(--bubble-border);
-  border-radius: var(--radius-lg);
   transform: translateX(var(--swipe-x, 0px));
-  transition:
-    transform var(--duration) var(--ease),
-    box-shadow 0.6s var(--ease);
-
-  .is-own & {
-    background: color-mix(in srgb, var(--primary) 8%, var(--bubble-bg));
-  }
-
-  .is-highlighted & {
-    box-shadow: 0 0 0 2px var(--primary);
-  }
+  transition: transform var(--duration) var(--ease);
 }
 
 // The byline: mark, name in the house voice and the inhabitant's own hue, then quiet facts.
@@ -515,7 +495,7 @@ li.rail-item {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  margin-bottom: calc(var(--turn-pad-y) * 0.6);
+  margin-bottom: calc(var(--turn-pad-y) * 0.5);
   font-size: calc(var(--chat-size) * 0.8125);
   line-height: 1.4;
   color: var(--text-muted);
@@ -657,15 +637,15 @@ li.rail-item {
   }
 }
 
-// The turn's tools: a small pill that floats over the bubble's top-right corner, so it costs no layout
-// space. Hover or keyboard focus brings it up on a desktop; a tap does on a touch screen (see `.turn-row`).
-// It holds what is not worth a permanent line: Reply, and the turn's time and number (the number is
-// always reachable here, even with "Show turn numbers" off). Tabbable while transparent, so focus
-// reveals it.
+// The turn's tools: a small pill that straddles the row's top hairline at the text's right edge, so it
+// costs no layout space (and clears the byline's Receipt button, which sits inside the row).
+// Hover or keyboard focus brings it up on a desktop; a tap does on a touch screen (see `.turn-row`).
+// It holds what is not worth a permanent line: Reply, and the turn's number (always reachable here, even
+// with "Show turn numbers" off). Tabbable while transparent, so focus reveals it.
 .turn-tools {
   position: absolute;
   top: -0.85rem;
-  right: var(--space-3);
+  right: var(--leaf-pad);
   z-index: 2;
   display: flex;
   align-items: center;

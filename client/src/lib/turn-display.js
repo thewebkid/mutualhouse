@@ -1,44 +1,11 @@
-// How a run of turns is laid out in the timeline. Pure, so tests/turn-display.test.js covers it.
+// Small pure helpers for how a turn is drawn in the timeline. Pure, so tests/turn-display.test.js covers it.
 //
-// The timeline groups a person's consecutive messages under a single byline (as Teams and Slack do)
-// to save the vertical space a repeated name and time would take. Grouping is conservative: it only
-// ever hides a byline that carries no information the reader would miss.
-
-export const GROUP_WINDOW_MS = 5 * 60 * 1000;
+// (A byline-grouping helper, `isContinuation`, lived here while turns were bubbles. It was removed when
+// the bubbles were backed out; see commit 4c01607 if grouping ever returns as an option.)
 
 /** A turn has a receipt to inspect when it recorded one, or when an AI wrote it. */
 export function canInspectTurn(turn) {
   return Boolean(turn?.readReceiptId || turn?.author?.isAi);
-}
-
-function dayOf(turn) {
-  return String(turn?.createdAt || '').slice(0, 10);
-}
-
-/** Whether a turn's byline carries something that must stay visible (a badge, a seal, a provenance). */
-function needsOwnByline(turn) {
-  if (!turn) return true;
-  if (turn.contributionKind && turn.contributionKind !== 'turn') return true; // proposal, decision, ...
-  if (turn.packetDrift) return true;
-  if (turn.sealId || turn.sealedStub) return true;
-  if (turn.origin === 'imported') return true;
-  // Every AI turn keeps its own byline: that is where its receipt is, and receipts are disclosure.
-  if (canInspectTurn(turn)) return true;
-  return false;
-}
-
-/**
- * True when `turn` can sit directly under `prev` with no byline of its own: the same person, shortly
- * after, on the same day, and nothing about either turn that wants a byline. Turn numbers need a
- * byline to sit in, so showing them turns grouping off entirely.
- */
-export function isContinuation(prev, turn, { showNumbers = false } = {}) {
-  if (showNumbers || !prev || !turn) return false;
-  if (!turn.authorId || turn.authorId !== prev.authorId) return false;
-  if (needsOwnByline(turn) || prev.sealedStub) return false;
-  if (dayOf(turn) !== dayOf(prev) || !dayOf(turn)) return false;
-  const gap = Date.parse(turn.createdAt) - Date.parse(prev.createdAt);
-  return Number.isFinite(gap) && gap >= 0 && gap <= GROUP_WINDOW_MS;
 }
 
 /**

@@ -20,7 +20,7 @@ import { COOLDOWN_MS, MAX_TURNS, RESTING_TURNS, sentinelIndex } from '../lib/tim
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
 import { signatureStyle } from '../lib/signature.js';
 import { createSwipeReply } from '../lib/swipe-reply.js';
-import { canInspectTurn, isContinuation, unmentionedNames } from '../lib/turn-display.js';
+import { canInspectTurn, unmentionedNames } from '../lib/turn-display.js';
 import AppIcon from './AppIcon.vue';
 import InhabitantMark from './InhabitantMark.vue';
 
@@ -65,32 +65,22 @@ const visibleTurns = computed(() => {
   return all.filter((t) => !(t.transcriptOfTurnId && ids.has(t.transcriptOfTurnId)));
 });
 
-// Day passages and turns, in order. `continued` marks a turn that shares the previous turn's byline
-// (same person, minutes apart; see lib/turn-display.js). Every turn stays its own row, so the scroll
-// anchoring below, which keys on `.turn-row`, is unaffected. Showing turn numbers turns grouping off.
 const entries = computed(() => {
   const out = [];
   let lastDay = '';
-  let prev = null;
   for (const turn of visibleTurns.value) {
     const day = String(turn.createdAt || '').slice(0, 10);
     if (day && day !== lastDay) {
       out.push({ key: `day-${day}`, day: formatShortDate(turn.createdAt) });
       lastDay = day;
-      prev = null;
     }
-    out.push({ key: turn.id, turn, continued: isContinuation(prev, turn, { showNumbers: ui.turnNumbers }) });
-    prev = turn;
+    out.push({ key: turn.id, turn });
   }
   return out;
 });
 
 function authorLabel(turn) {
   return turn.author?.name ?? 'Unknown inhabitant';
-}
-
-function isOwn(turn) {
-  return Boolean(viewer.value && turn.authorId === viewer.value.id);
 }
 
 function excerpt(text = '', n = 120) {
@@ -489,16 +479,13 @@ onBeforeUnmount(() => {
           :style="signatureStyle(entry.turn.author)"
           :class="{
             'is-ai': entry.turn.author?.isAi,
-            'is-own': isOwn(entry.turn),
-            'is-continued': entry.continued,
             'is-optimistic': entry.turn._optimistic,
             'is-highlighted': highlightedId === entry.turn.id,
             'is-tools-open': toolsOpenId === entry.turn.id,
           }"
         >
           <article class="turn-main">
-            <!-- A continued turn shares the byline above it. Its time and number are in its tools. -->
-            <header v-if="!entry.continued" class="turn-meta">
+            <header class="turn-meta">
               <InhabitantMark small :inhabitant="entry.turn.author" />
               <span class="turn-author">{{ authorLabel(entry.turn) }}</span>
               <span v-if="entry.turn.contributionKind && entry.turn.contributionKind !== 'turn'" class="badge badge--primary">
@@ -591,15 +578,11 @@ onBeforeUnmount(() => {
             <p v-if="entry.turn.invokedInhabitantIds.length && invokedNames(entry.turn)" class="turn-invoked">
               → {{ invokedNames(entry.turn) }}
             </p>
-
           </article>
 
-          <!-- Floats over the bubble's corner: no layout space. Hover or focus (desktop), tap (touch). -->
+          <!-- Floats over the row's top edge: no layout space. Hover or focus (desktop), tap (touch). -->
           <div v-if="!entry.turn._optimistic" class="turn-tools" role="group" aria-label="Turn actions">
             <span v-if="!ui.turnNumbers" class="turn-tools-meta">
-              <template v-if="entry.continued">
-                <time :datetime="entry.turn.createdAt">{{ formatShortTime(entry.turn.createdAt) }}</time> ·
-              </template>
               <span class="turn-tools-seq" title="Turn number">#{{ entry.turn.seq }}</span>
             </span>
             <button
