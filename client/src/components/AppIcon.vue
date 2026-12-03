@@ -1,10 +1,16 @@
 <script setup>
 import { computed } from 'vue';
+import { Send, SendHorizontal } from '@lucide/vue';
 
 const props = defineProps({
   name: { type: String, required: true },
   label: { type: String, default: '' },
 });
+
+const LUCIDE_ICONS = {
+  send: Send,
+  'send-horizontal': SendHorizontal,
+};
 
 const PATHS = {
   menu: 'M4 7h16M4 12h16M4 17h16',
@@ -14,7 +20,6 @@ const PATHS = {
   mic: 'M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm-7-3a7 7 0 0 0 14 0M12 19v3',
   'mic-off': 'M3 3l18 18M9 9v3a3 3 0 0 0 5.12 2.12M15 9.34V6a3 3 0 0 0-5.94-.6M5 12a7 7 0 0 0 11.95 4.95M19 12a7 7 0 0 1-.34 2.16M12 19v3',
   paperclip: 'M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9',
-  send: 'M3 8.5L21 12.5L3 16.5M21 12.5L3 13.25',
   video: 'M15 10l5-3v10l-5-3M3 7h12v10H3z',
   'video-off': 'M3 3l18 18M15 10l5-3v10l-5-3M10 7h5v5M3 7h2m-2 0v10h12v-2',
   screen: 'M3 4h18v12H3zM8 20h8M12 16v4',
@@ -69,12 +74,23 @@ const PATHS = {
   cog: 'M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
 };
 
+const lucideIcon = computed(() => LUCIDE_ICONS[props.name] ?? null);
 const d = computed(() => PATHS[props.name] ?? '');
 const isDot = computed(() => props.name === 'pulse');
 </script>
 
 <template>
+  <component
+    :is="lucideIcon"
+    v-if="lucideIcon"
+    size="1.15em"
+    :stroke-width="2"
+    :role="label ? 'img' : undefined"
+    :aria-label="label || undefined"
+    focusable="false"
+  />
   <svg
+    v-else
     width="1.15em"
     height="1.15em"
     viewBox="0 0 24 24"
