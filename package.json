@@ -24,6 +24,7 @@
     "@better-auth/passkey": "^1.7.25",
     "@electric-sql/pglite": "^0.5.16",
     "@hono/node-server": "^1.19.9",
+    "@lucide/vue": "^1.86.0",
     "@modelcontextprotocol/hono": "^2.0.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "@neondatabase/serverless": "^1.0.2",
