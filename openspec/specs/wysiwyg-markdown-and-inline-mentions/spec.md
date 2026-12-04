@@ -19,8 +19,12 @@ The system SHALL provide a rich-text WYSIWYG editor across room turn composition
 - **THEN** the selected phrase becomes a clickable link in the editor and serializes to `[phrase](url)` in the stored Markdown
 
 #### Scenario: Pasting or dropping an image, PDF, or audio file in the room composer uploads to private storage
-- **WHEN** a human pastes an image from the clipboard or drags and drops an image, PDF, or audio file into the room composer
-- **THEN** the composer uploads the file directly through the House's presigned private storage pipeline (`R2` or `.data/r2-local`) and attaches the committed attachment to the pending turn without embedding expiring signed URLs inside the permanent Markdown text
+- **WHEN** a human pastes an image from the clipboard or drags, drops, or selects an image (including `.svg`), PDF, audio file, or Studio & Hearth document (`.md`, `.markdown`, `.txt`, `.csv`, `.tsv`, `.html`, `.docx`, `.xlsx`, `.pptx`, `.odt`, `.ods`, `.odp`, `.rtf`, `.epub`) in the room composer
+- **THEN** the composer resolves the file's MIME type (falling back to its filename extension when `file.type` is empty), uploads the file directly through the House's presigned private storage pipeline (`R2` or `.data/r2-local` / database fallback), and attaches the committed attachment to the pending turn without embedding expiring signed URLs inside the permanent Markdown text
+
+#### Scenario: Pending Markdown or plain-text attachment chip offers one-click insertion into the composer body
+- **WHEN** a human drops or selects a `.md`, `.markdown`, or `.txt` file in the room composer and clicks `Insert into message` on its pending attachment chip instead of sending it as a file attachment
+- **THEN** the composer reads the file's UTF-8 text into the WYSIWYG editor as formatted Markdown (preserving headings, lists, links, and `@mentions`) and removes the pending attachment chip from the turn
 
 ### Requirement: Responsive Slack-style formatting toolbar with mobile `Aa` toggle
 The room composer SHALL organize formatting tools (`Bold`, `Italic`, `Strikethrough`, `Link`, `Bulleted list`, `Numbered list`, `Blockquote`, `Code`, `Code block`) and action controls (`Attach`, `Voice note`, `Formatting toggle (Aa)`, `@Mention`, `Seal`, `Send`) to preserve screen real estate. A contribution-kind mark — an icon that opens a short flyout (`Leave unmarked`, `Proposal`, `Draft`, `Critique`, `Decision`) — SHALL appear in that action row only while a file is attached, the formatting bar is open, or a kind other than the unmarked default is already chosen. The unmarked kind SHALL be stored as `turn` and SHALL show no label in the bar. On desktop/tablet viewports, the formatting bar SHALL be accessible directly inside the composer frame and toggleable via `Aa`; on phone viewports (`< 768px`), the formatting bar SHALL start collapsed behind the `Aa` button so the input and software keyboard retain maximum vertical space, sliding open above the action row when `Aa` is tapped without losing editor focus or text selection.
@@ -54,3 +58,4 @@ Whenever a room turn is posted that invokes one or more AI inhabitants (via `@In
 #### Scenario: Nudging an AI inhabitant directly from the left rail
 - **WHEN** a human opens the context menu (or wake action) on `Doc` in the left rail while viewing `#common-room` and selects **Wake in this room**
 - **THEN** the client dispatches a `room.pulse` command targeting `Doc` in `#common-room` and displays the waking indicator on `Doc` in the left rail
+
