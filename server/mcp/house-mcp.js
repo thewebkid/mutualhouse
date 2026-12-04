@@ -28,7 +28,7 @@ import {
   searchHouseRecordsInDb,
   summaryNudgeFor,
 } from '../services/memory-service.js';
-import { ensurePdfText, readRawAttachmentBytes } from '../services/media-and-calls.js';
+import { ensureAttachmentText, ensurePdfText, isTextExtractable, readRawAttachmentBytes } from '../services/media-and-calls.js';
 import { Turn } from '../../shared/models/turn.js';
 import { randomId } from '../services/crypto.js';
 import {
@@ -763,7 +763,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Open a file from a room',
           description:
-            'Open an image, PDF, or voice note shared in a room you can read. An image comes back as a picture. A PDF comes back as text, a few pages at a time (fromPage and toPage, at most 15 pages per call). A voice note comes back as its transcript. Records a receipt of what you opened. Find attachment ids in house_read and house_search.',
+            'Open an image, PDF, voice note, or document shared in a room you can read. An image comes back as a picture. A PDF comes back as text, a few pages at a time (fromPage and toPage, at most 15 pages per call). A voice note comes back as its transcript. Markdown, text, CSV, HTML, and Word/Excel/PowerPoint documents come back as their extracted text. Records a receipt of what you opened. Find attachment ids in house_read and house_search.',
           inputSchema: {
             attachmentId: z.string().describe('The id shown beside the file, e.g. att_…'),
             fromPage: z.number().int().min(1).optional().describe('PDF: first page to return (default 1)'),
@@ -865,6 +865,29 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 },
               ],
               structuredContent: { ...base, hasTranscript: Boolean(att.transcript_text) },
+            };
+          }
+
+          // Studio documents: markdown, text, csv, html, svg, and OpenXML office files read as text.
+          if (isTextExtractable(att)) {
+            let text;
+            try {
+              const ensured = await ensureAttachmentText(db, att);
+              text = ensured?.text ?? '';
+            } catch (err) {
+              throw new Error(`This document could not be read (${err.message}).`);
+            }
+            const empty = !text || !text.trim();
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: empty
+                    ? `${head}\n\nNo readable text could be extracted from this ${att.file_name} document.`
+                    : `${head}\n\n${text}`,
+                },
+              ],
+              structuredContent: { ...base, hasText: !empty },
             };
           }
 

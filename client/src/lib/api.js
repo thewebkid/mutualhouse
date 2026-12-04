@@ -188,6 +188,10 @@ export const api = {
       `/api/rooms/${encodeURIComponent(roomId)}/media/${encodeURIComponent(attachmentId)}/commit`,
       { method: 'POST' }
     ),
+  getAttachmentContent: (roomId, attachmentId) =>
+    request(
+      `/api/rooms/${encodeURIComponent(roomId)}/attachments/${encodeURIComponent(attachmentId)}/content`
+    ),
 
   // 2-Occupant Room Audio/Video Calls
   joinRoomCall: (roomId, mediaState = {}) =>

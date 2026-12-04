@@ -156,6 +156,36 @@ function openImage(att) {
   lightbox.value = { src: att.signedUrl, alt: att.alt || att.fileName || 'Image attachment' };
 }
 
+// An attachment card's primary click routes by its studio previewMode: prose/markup to the
+// right-rail Reader, spatial artifacts to the center modal, office files straight to download.
+function openAttachment(att) {
+  if (!att) return;
+  if (att.previewMode === 'drawer') {
+    ui.inspectedAttachmentId = att.id;
+    ui.inspectorTab = 'reader';
+  } else if (att.previewMode === 'modal') {
+    ui.modalAttachmentId = att.id;
+  } else {
+    // download
+    const url = attachmentDownloadUrl(att);
+    if (url) window.open(url, '_blank', 'noopener');
+  }
+}
+
+function attachmentActionLabel(att) {
+  switch (att.previewMode) {
+    case 'drawer': return 'Read beside the room';
+    case 'modal': return 'Click to preview';
+    default: return 'Download to open';
+  }
+}
+
+function attachmentDownloadUrl(att) {
+  if (!att?.signedUrl) return '#';
+  const sep = att.signedUrl.includes('?') ? '&' : '?';
+  return `${att.signedUrl}${sep}download=1`;
+}
+
 function isNearBottom() {
   const el = scroller.value;
   if (!el) return true;
@@ -556,16 +586,39 @@ onBeforeUnmount(() => {
                     <img :src="att.signedUrl" :alt="att.alt || att.fileName || 'Image attachment'" loading="lazy" :width="att.width || undefined" :height="att.height || undefined" />
                   </button>
 
-                  <a v-else :href="att.signedUrl" target="_blank" rel="noopener" class="file-card">
-                    <span class="file-glyph">{{ att.isPdf ? 'PDF' : 'FILE' }}</span>
-                    <span class="row-grow">
+                  <div v-else class="file-card" role="button" tabindex="0" @click="openAttachment(att)" @keydown.enter.prevent="openAttachment(att)">
+                    <span class="file-glyph">{{ att.badgeLabel || 'FILE' }}</span>
+                    <span class="row-grow file-card-text">
                       <span class="label">{{ att.fileName || 'Attachment' }}</span><br />
                       <span class="meta">
-                        <template v-if="att.pageCount">{{ att.pageCount }} pages · </template>Open in a new tab
+                        <template v-if="att.pageCount">{{ att.pageCount }} pages · </template>{{ attachmentActionLabel(att) }}
                       </span>
                     </span>
-                    <AppIcon name="external" />
-                  </a>
+                    <span class="file-card-actions">
+                      <a
+                        v-if="att.canOpenInNewTab"
+                        :href="att.signedUrl"
+                        target="_blank"
+                        rel="noopener"
+                        class="icon-btn icon-btn--sm"
+                        title="Open in a new tab"
+                        aria-label="Open in a new tab"
+                        @click.stop
+                      >
+                        <AppIcon name="external" />
+                      </a>
+                      <a
+                        :href="attachmentDownloadUrl(att)"
+                        :download="att.fileName"
+                        class="icon-btn icon-btn--sm"
+                        title="Download"
+                        aria-label="Download"
+                        @click.stop
+                      >
+                        <AppIcon name="download" />
+                      </a>
+                    </span>
+                  </div>
                 </template>
               </div>
 

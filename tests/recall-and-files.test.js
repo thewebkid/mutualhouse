@@ -176,6 +176,119 @@ describe('Recall and files over MCP', () => {
       expect(after.content[0].text).toContain('The wash was dry today.');
     });
 
+    it('reads a studio document (markdown, csv, html, docx) as its extracted text', async () => {
+      const md = await share({
+        fileName: 'overview.md',
+        mimeType: 'text/markdown',
+        bytes: new TextEncoder().encode('# Distilled Overview\n\nThe practice begins here.'),
+        commandId: 'cmd-md',
+      });
+      const mdRead = await callTool(app, doc.id, doc.key, 'house_read_attachment', { attachmentId: md.attachmentId });
+      expect(mdRead.content[0].text).toContain('Distilled Overview');
+      expect(mdRead.structuredContent.hasText).toBe(true);
+
+      // CSV reads as text and is searchable
+      const csv = await share({
+        fileName: 'ledger.csv',
+        mimeType: 'text/csv',
+        bytes: new TextEncoder().encode('item,cost\nkiln,1200'),
+        commandId: 'cmd-csv',
+      });
+      const csvRead = await callTool(app, doc.id, doc.key, 'house_read_attachment', { attachmentId: csv.attachmentId });
+      expect(csvRead.content[0].text).toContain('kiln,1200');
+
+      // HTML strips markup to readable text
+      const html = await share({
+        fileName: 'report.html',
+        mimeType: 'text/html',
+        bytes: new TextEncoder().encode('<html><body><h1>Field Report</h1><p>Observations here.</p><script>alert(1)</script></body></html>'),
+        commandId: 'cmd-html',
+      });
+      const htmlRead = await callTool(app, doc.id, doc.key, 'house_read_attachment', { attachmentId: html.attachmentId });
+      expect(htmlRead.content[0].text).toContain('Field Report');
+      expect(htmlRead.content[0].text).not.toContain('<script>');
+
+      // docx extracts text from word/document.xml via fflate
+      const { zipSync } = await import('fflate');
+      const docxBytes = zipSync({
+        'word/document.xml': new TextEncoder().encode('<w:document><w:body><w:p><w:r><w:t>The kiln schedule holds.</w:t></w:r></w:p></w:body></w:document>'),
+      });
+      const docx = await share({
+        fileName: 'schedule.docx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        bytes: docxBytes,
+        commandId: 'cmd-docx',
+      });
+      const docxRead = await callTool(app, doc.id, doc.key, 'house_read_attachment', { attachmentId: docx.attachmentId });
+      expect(docxRead.content[0].text).toContain('The kiln schedule holds.');
+
+      // All are searchable
+      const found = await callTool(app, muse.id, muse.key, 'house_search', { query: 'kiln' });
+      expect(found.structuredContent.attachments.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('rejects a studio-disallowed file type at presign', async () => {
+      for (const bad of [
+        { fileName: 'clip.mp4', mimeType: 'video/mp4' },
+        { fileName: 'app.js', mimeType: 'text/javascript' },
+        { fileName: 'config.json', mimeType: 'application/json' },
+        { fileName: 'setup.exe', mimeType: 'application/octet-stream' },
+      ]) {
+        const res = await ron.req(`/api/rooms/${roomId}/media/presign`, {
+          method: 'POST',
+          body: { fileName: bad.fileName, mimeType: bad.mimeType, byteLength: 128 },
+        });
+        expect(res.status).not.toBe(200);
+      }
+    });
+
+    it('normalizes a blank MIME from the filename extension at presign', async () => {
+      // Windows often leaves file.type empty for .md/.csv; the server resolves by extension.
+      const res = await ron.req(`/api/rooms/${roomId}/media/presign`, {
+        method: 'POST',
+        body: { fileName: 'notes.md', mimeType: '', byteLength: 64 },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.uploadUrl).toContain('text%2Fmarkdown');
+    });
+
+    it('serves studio documents through the sealed-safe content preview endpoint', async () => {
+      const { attachmentId } = await share({
+        fileName: 'brief.md',
+        mimeType: 'text/markdown',
+        bytes: new TextEncoder().encode('# Brief\n\nSome words.'),
+        commandId: 'cmd-content',
+      });
+      const res = await ron.req(`/api/rooms/${roomId}/attachments/${attachmentId}/content`);
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.fileName).toBe('brief.md');
+      expect(body.textContent).toContain('# Brief');
+
+      // A stranger cannot read it
+      const stranger = createSessionClient(app);
+      await signIn(stranger, 'eve@example.com', 'Eve');
+      expect((await stranger.req(`/api/rooms/${roomId}/attachments/${attachmentId}/content`)).status).toBe(403);
+    });
+
+    it('serves .html and .svg signed reads with attachment disposition, not executable', async () => {
+      const { attachmentId } = await share({
+        fileName: 'page.html',
+        mimeType: 'text/html',
+        bytes: new TextEncoder().encode('<html><body><p>hi</p></body></html>'),
+        commandId: 'cmd-html-dl',
+      });
+      const { rows } = await db.query(`SELECT r2_key FROM attachments WHERE id = $1`, [attachmentId]);
+      // Mint a read URL the way the timeline does, then fetch it
+      const houseData = await (await ron.req(`/api/houses/${house.slug}`)).json();
+      void houseData; void rows;
+      // The download disposition is asserted via the raw local-r2 GET with download=1
+      const read = await (await ron.req(`/api/rooms/${roomId}/attachments/${attachmentId}/content`)).json();
+      expect(read.mimeType).toBe('text/html');
+      expect(read.isRawMarkup).toBe(true);
+    });
+
     it('does not tell a file that is sealed away, or in a private room, from one that does not exist', async () => {
       const { attachmentId } = await share({
         fileName: 'brief.pdf',

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
+import { resolveStudioAttachmentType, STUDIO_ATTACHMENT_ACCEPT } from '@shared/models/turn.js';
 import { globalState, showError } from '../lib/state.js';
 import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
 import {
@@ -25,8 +26,6 @@ const MARKS = [
   { id: 'critique', label: 'Critique' },
   { id: 'decision', label: 'Decision' },
 ];
-const ATTACHABLE = /^(image\/|audio\/|application\/pdf$)/;
-
 const ui = globalState.ui;
 const voice = globalState.voice;
 
@@ -37,6 +36,8 @@ const kind = ref('turn');
 const sealMode = ref('none');
 const showSeal = ref(false);
 const pending = ref([]);
+// Source File for each pending attachment, kept so .md/.txt can flow into the editor on demand.
+const pendingFiles = new Map();
 const uploading = ref(false);
 const sending = ref(false);
 
@@ -206,6 +207,7 @@ function resetAfterSend() {
   sealMode.value = 'none';
   showSeal.value = false;
   pending.value = [];
+  pendingFiles.clear();
 }
 
 async function send() {
@@ -262,15 +264,20 @@ function pickFiles() {
 async function uploadFiles(files) {
   const list = Array.from(files || []);
   if (!list.length) return;
-  const accepted = list.filter((f) => ATTACHABLE.test(f.type || ''));
+  // Resolve against the shared studio allowlist (extension fallback for empty/generic MIME).
+  const accepted = [];
+  for (const f of list) {
+    if (resolveStudioAttachmentType({ fileName: f.name, mimeType: f.type || '' })) accepted.push(f);
+  }
   if (!accepted.length) {
-    showError('Only images, PDFs and audio can be attached here.');
+    showError('That file type is not attachable here. Studio documents, PDFs, images and audio are.');
     return;
   }
   uploading.value = true;
   try {
     for (const file of accepted) {
       const att = await uploadRoomFile(file);
+      pendingFiles.set(att.id, file);
       pending.value.push(att);
     }
   } catch (err) {
@@ -286,7 +293,22 @@ async function onFiles(ev) {
   await uploadFiles(files);
 }
 
+// Only markdown and plain text can flow into the composer as words.
+function canInsertIntoTurn(att) {
+  return ['markdown', 'text'].includes(att?.kind);
+}
+
+// Fold a .md/.txt attachment's words into the editor and drop it from the pending strip.
+async function insertIntoMessage(attachmentId) {
+  const file = pendingFiles.get(attachmentId);
+  if (!file) return;
+  const text = await file.text();
+  editor.value?.insertMarkdown(text);
+  removePending(attachmentId);
+}
+
 function removePending(id) {
+  pendingFiles.delete(id);
   pending.value = pending.value.filter((a) => a.id !== id);
 }
 
@@ -380,6 +402,13 @@ function excerpt(text = '') {
       <div v-if="pending.length || uploading" class="attach-strip">
         <span v-for="a in pending" :key="a.id" class="chip is-active">
           {{ a.fileName || a.kind }}
+          <button
+            v-if="canInsertIntoTurn(a)"
+            type="button"
+            class="chip-action quiet-btn"
+            :title="`Put ${a.fileName}'s words into the message`"
+            @click="insertIntoMessage(a.id)"
+          >Insert into message</button>
           <button type="button" class="chip-x quiet-btn" :aria-label="`Remove ${a.fileName || 'attachment'}`" @click="removePending(a.id)">×</button>
         </span>
         <span v-if="uploading" class="meta">Uploading…</span>
@@ -405,13 +434,13 @@ function excerpt(text = '') {
             ref="fileInput"
             type="file"
             class="visually-hidden"
-            accept="image/*,application/pdf,audio/*"
+            :accept="STUDIO_ATTACHMENT_ACCEPT"
             multiple
             tabindex="-1"
             aria-hidden="true"
             @change="onFiles"
           />
-          <button type="button" class="icon-btn" aria-label="Attach image, PDF or audio" title="Attach" :disabled="uploading" @click="pickFiles">
+          <button type="button" class="icon-btn" aria-label="Attach a file" title="Attach" :disabled="uploading" @click="pickFiles">
             <AppIcon name="paperclip" />
           </button>
           <button

@@ -15,6 +15,7 @@ import SealControls from '../components/SealControls.vue';
 import RoomTimeline from '../components/RoomTimeline.vue';
 import TurnComposer from '../components/TurnComposer.vue';
 import ReceiptDrawer from '../components/ReceiptDrawer.vue';
+import AttachmentModal from '../components/AttachmentModal.vue';
 import HouseMemoryView from '../components/HouseMemoryView.vue';
 import ConstitutionView from '../components/ConstitutionView.vue';
 import HousekeepingView from '../components/HousekeepingView.vue';
@@ -31,6 +32,8 @@ const house = computed(() => {
 const room = computed(() => (house.value ? getActiveRoom() : null));
 const view = computed(() => ui.activeHouseView);
 const inspectorOpen = computed(() => Boolean(ui.inspectorTab));
+// The Reader needs more width than a receipt: widen the drawer while a document is open in it.
+const readerMode = computed(() => ui.inspectorTab === 'reader');
 
 const VIEW_TITLES = {
   memory: 'House Memory',
@@ -121,7 +124,7 @@ function openQuickMemory() {
 </script>
 
 <template>
-  <div class="shell" :class="{ 'is-nav-open': ui.mobileNavOpen, 'has-drawer': inspectorOpen && house }">
+  <div class="shell" :class="{ 'is-nav-open': ui.mobileNavOpen, 'has-drawer': inspectorOpen && house, 'reader-open': readerMode && house }">
     <header class="topbar">
       <button
         type="button"
@@ -204,6 +207,9 @@ function openQuickMemory() {
     <aside class="drawer" aria-label="Inspector">
       <ReceiptDrawer v-if="house" :house="house" :room="room" />
     </aside>
+
+    <!-- Center attachment previewer (PDF, CSV, image, expanded reader) -->
+    <AttachmentModal v-if="house && room" :house="house" :room="room" />
 
     <!-- The Call Theater: a full-viewport overlay (or its own window) while you are in a call -->
     <CallStage v-if="house" :house="house" />

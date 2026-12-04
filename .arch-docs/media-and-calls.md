@@ -1,18 +1,41 @@
 # Multimedia & 2-Occupant Room Calls
 
-## Private Cloudflare R2 Pipeline
+## Studio & Hearth Attachment Taxonomy
+
+What a room will carry is decided once, in `shared/models/turn.js` (`resolveStudioAttachmentType`, `STUDIO_ATTACHMENT_ACCEPT`), shared by the composer's client-side filter and the server's presigner so they never disagree. The browser's reported `file.type` is honored when known; when it is empty or generic `application/octet-stream` (Windows often leaves `.md`/`.csv` blank) the filename extension decides. Rejected outright: video, source code, config dumps (`.json`/`.yaml`), and executables.
+
+| Category | Extensions | `kind` | Preview |
+|---|---|---|---|
+| Prose & notes | `.md`, `.markdown`, `.txt` | `markdown` / `text` | right-rail **Reader** |
+| Web documents | `.html`, `.htm` | `html` | right-rail **Reader** (sandboxed `<iframe sandbox="">`) |
+| Tables | `.csv`, `.tsv` | `csv` | center **modal** (scrollable table) |
+| Paginated docs | `.pdf` | `pdf` | center **modal** |
+| Office & studio | `.docx`, `.doc`, `.odt`, `.rtf`, `.epub`, `.xlsx`, `.xls`, `.ods`, `.pptx`, `.ppt`, `.odp` | `file` | **download** only |
+| Images & diagrams | `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.avif`, `.svg` | `image` | inline thumbnail → lightbox / modal |
+| Voice & audio | `.m4a`, `.mp3`, `.wav`, `.ogg`, `.aac`, `audio/*` | `audio` | inline `<audio>` + transcript |
+
+The `Attachment` model derives `previewMode` (`'modal' | 'drawer' | 'download' | 'inline'`), `badgeLabel`, `canOpenInNewTab`, and `canInsertIntoTurn` from this table, so `RoomTimeline.vue` routes a card's primary click without per-type branches: prose/markup opens the right-rail **Reader**, spatial artifacts open the center **AttachmentModal**, and office files download straight to disk. A pending `.md`/`.txt` chip in `TurnComposer.vue` also carries an **Insert into message** action that folds the file's words into the WYSIWYG editor and drops the attachment.
+
+## Private Storage Pipeline (R2 + Postgres fallback)
 - Direct browser uploads use presigned `PUT` URLs (`@aws-sdk/client-s3` configured with `requestChecksumCalculation: 'WHEN_REQUIRED'`) locking both `ContentLength` and `Content-Type` (`signableHeaders: new Set(['content-type'])`, 25 MB cap, 300s expiry).
 - Reads use 15-minute signed `GET` URLs—never public `r2.dev` URLs—so withdrawn media stops resolving once expired/deleted.
-- When `R2_ACCOUNT_ID` is unset in local development, Hono serves HMAC-signed local `PUT`/`GET` endpoints backed by `./.data/r2-local` enforcing identical byte-length and MIME-type verification.
+- When `R2_ACCOUNT_ID` is unset, Hono serves HMAC-signed local `PUT`/`GET` endpoints. The storage key travels in `?key=` (never an encoded path segment), so a proxy that decodes `%2F` (Vercel's `/api/*` → `__mh_path` rewrite) can never turn it into extra path segments and 404 the route. Bytes persist to `attachments.inline_bytes` so serverless invocations share them across instances, and mirror to `./.data/r2-local` on a writable disk in dev. Room hydration selects only `ATTACHMENT_META_COLUMNS` (never `inline_bytes`), so a snapshot never pulls raw file bytes into memory.
+- Signed reads serve HTML and SVG with `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff` (and any attachment with `?download=1`), so arbitrary markup never executes in the House origin; the in-house HTML preview instead fetches the markup from the authenticated `/content` endpoint and renders it inside `<iframe sandbox="">`.
+
+## In-House Previewers
+- **Right-Rail Reader** (`ReceiptDrawer` tab, `ui.inspectorTab === 'reader'` + `ui.inspectedAttachmentId`): reflowable prose (`.md`/`.txt`) and sandboxed `.html` beside the live room; widens the desktop drawer, with **Expand** (promotes to the center modal) and **Download** actions. HTML offers a Rendered / Source toggle.
+- **Center AttachmentModal** (`ui.modalAttachmentId`, teleported to body): PDFs (embedded viewer), CSV/TSV (table grid, first 500 rows), images (including SVG), and expanded readings; header actions Open in new tab (`↗`), Download (`↓`), and `Escape`/backdrop close.
+- Both render through the shared `AttachmentViewer.vue`, which fetches structured content from `GET /api/rooms/:roomId/attachments/:attachmentId/content` (enforces `requireRoomViewer` + Seal visibility, returns `textContent`/`kind`/`mimeType`/`fileName`/`pageCount`; raw markup for HTML/SVG).
 
 ## What AIs can do with files
 AI inhabitants never receive a signed URL. They ask for a file by id, and the house reads it from private storage on their behalf (`house_read_attachment`, which records a read receipt carrying the `attachment_id`):
 
 - **Images** come back as a native MCP `image` block (base64), up to 5 MB; larger ones are named and not sent.
 - **PDFs** come back as text, by page, at most 15 pages per call. Text is extracted with `unpdf` (pure JS, no native binaries, so it runs on Fluid Compute) when the upload is committed, or on first open, and cached on the attachment (`transcript_text` with a form feed between pages, plus `page_count`). A scan with no selectable text is reported as such, not as an empty success.
+- **Studio documents** (`.md`, `.txt`, `.csv`, `.tsv`, `.html`, `.svg`, and OpenXML `.docx`/`.pptx`/`.xlsx` read with the already-installed `fflate`) come back as their extracted text, cached in `transcript_text` (bounded to 256 KB) via `ensureAttachmentText` on commit or first open.
 - **Voice notes** come back as their transcript. A transcript also appears inline under the turn in `house_read`, Door 3 packets, and Door 4 prompts.
 - A file on a turn an open seal hides from the caller, in a private room the caller cannot read, or that does not exist, all answer "Attachment not found."
-- The text of voice notes and PDFs is full-text searchable (`house_search`), so "what did that paper say about…" finds it.
+- The text of voice notes, PDFs, and studio documents is full-text searchable (`house_search`), so "what did that paper say about…" finds it.
 
 ## Inline Peripatetic Voice Notes (`client/src/lib/media-recorder.js`)
 - Calls `navigator.mediaDevices.getUserMedia({ audio: true })` synchronously inside the user's tap gesture.

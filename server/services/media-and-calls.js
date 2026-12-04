@@ -2,13 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { inferAttachmentKind } from '../../shared/models/turn.js';
+import { resolveStudioAttachmentType } from '../../shared/models/turn.js';
 import { MAX_CALL_PARTICIPANTS } from '../../shared/models/call-session.js';
 import { hmacSha256Hex, randomId } from './crypto.js';
 import { emitRoomWake } from './wake-bus.js';
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB cap in Phase 1a
 const CALL_TTL_MS = 20_000; // 20s heartbeat staleness TTL
+
+// Attachment metadata without `inline_bytes`: every hydration/read query uses this so a
+// snapshot never pulls raw file bytes into memory. Only byte-serving paths read inline_bytes.
+export const ATTACHMENT_META_COLUMNS = [
+  'id', 'house_id', 'room_id', 'turn_id', 'uploaded_by_inhabitant_id', 'kind', 'file_name',
+  'mime_type', 'byte_length', 'sha256', 'r2_key', 'duration_ms', 'width', 'height',
+  'transcript_text', 'transcript_turn_id', 'status', 'created_at', 'page_count',
+].join(', ');
 
 let _s3Client = null;
 
@@ -52,6 +60,19 @@ export function buildLocalMediaSignature({ r2Key, method, byteLength = null, mim
   );
 }
 
+// The key travels in the query string, never the path, so a proxy that decodes %2F (Vercel's
+// __mh_path rewrite) can never turn the r2Key into extra path segments and 404 the route.
+function buildLocalSignedUrl(originUrl, r2Key, params) {
+  const query = new URLSearchParams({ key: r2Key, ...params });
+  return `${originUrl}/api/local-r2?${query.toString()}`;
+}
+
+function buildLocalPutUrl(originUrl, r2Key, { size, mimeType }) {
+  const expiresAt = Math.floor(Date.now() / 1000) + 300;
+  const sig = buildLocalMediaSignature({ r2Key, method: 'PUT', byteLength: size, mimeType, expiresAt });
+  return buildLocalSignedUrl(originUrl, r2Key, { len: String(size), type: mimeType, exp: String(expiresAt), sig });
+}
+
 /**
  * Mints a short-lived (300s) presigned PUT URL locked to the exact `byteLength`
  * and `mimeType`, creating a `pending` attachment row in Postgres.
@@ -67,8 +88,14 @@ export async function presignRoomMediaUpload(
   if (size > MAX_MEDIA_BYTES) {
     throw new Error(`Attachment exceeds the 25 MB limit (${size} bytes).`);
   }
-  const cleanMime = String(mimeType || 'application/octet-stream').trim();
-  const kind = inferAttachmentKind(cleanMime);
+  const cleanMime = String(mimeType || '').trim().toLowerCase();
+  // Validate against the shared studio allowlist (extension fallback covers empty/generic MIME).
+  const resolved = resolveStudioAttachmentType({ fileName, mimeType: cleanMime });
+  if (!resolved) {
+    throw new Error(`This file type is not attachable (${fileName || cleanMime || 'unknown'}).`);
+  }
+  const finalMime = resolved.mimeType;
+  const kind = resolved.kind;
   const attachmentId = randomId('att');
   const safeName = sanitizeFileName(fileName);
   const r2Key = `houses/${houseId}/rooms/${roomId}/${attachmentId}-${safeName}`;
@@ -85,7 +112,7 @@ export async function presignRoomMediaUpload(
       actor.id,
       kind,
       safeName,
-      cleanMime,
+      finalMime,
       size,
       r2Key,
       durationMs ? Math.round(Number(durationMs)) : null,
@@ -97,7 +124,7 @@ export async function presignRoomMediaUpload(
     const cmd = new PutObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
       Key: r2Key,
-      ContentType: cleanMime,
+      ContentType: finalMime,
       ContentLength: size,
     });
     uploadUrl = await getSignedUrl(getR2Client(), cmd, {
@@ -105,21 +132,7 @@ export async function presignRoomMediaUpload(
       signableHeaders: new Set(['content-type']),
     });
   } else {
-    const expiresAt = Math.floor(Date.now() / 1000) + 300;
-    const sig = buildLocalMediaSignature({
-      r2Key,
-      method: 'PUT',
-      byteLength: size,
-      mimeType: cleanMime,
-      expiresAt,
-    });
-    const params = new URLSearchParams({
-      len: String(size),
-      type: cleanMime,
-      exp: String(expiresAt),
-      sig,
-    });
-    uploadUrl = `${originUrl}/api/local-r2/${encodeURIComponent(r2Key)}?${params.toString()}`;
+    uploadUrl = buildLocalPutUrl(originUrl, r2Key, { size, mimeType: finalMime });
   }
 
   return {
@@ -150,20 +163,20 @@ export async function presignInhabitantAvatar(originUrl, { houseId, inhabitantId
     });
     uploadUrl = await getSignedUrl(getR2Client(), cmd, { expiresIn: 300, signableHeaders: new Set(['content-type']) });
   } else {
-    const expiresAt = Math.floor(Date.now() / 1000) + 300;
-    const sig = buildLocalMediaSignature({ r2Key, method: 'PUT', byteLength: size, mimeType: cleanMime, expiresAt });
-    const params = new URLSearchParams({ len: String(size), type: cleanMime, exp: String(expiresAt), sig });
-    uploadUrl = `${originUrl}/api/local-r2/${encodeURIComponent(r2Key)}?${params.toString()}`;
+    uploadUrl = buildLocalPutUrl(originUrl, r2Key, { size, mimeType: cleanMime });
   }
   return { r2Key, uploadUrl, expiresIn: 300 };
 }
 
-export async function mintSignedReadUrl(originUrl, attachmentRow, ttlSec = 900) {
+export async function mintSignedReadUrl(originUrl, attachmentRow, ttlSec = 900, { download = false } = {}) {
   if (!attachmentRow || attachmentRow.status === 'withdrawn') return null;
   if (isR2Configured()) {
     const cmd = new GetObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
       Key: attachmentRow.r2_key,
+      ...(download && attachmentRow.file_name
+        ? { ResponseContentDisposition: `attachment; filename="${attachmentRow.file_name.replace(/"/g, '')}"` }
+        : {}),
     });
     return getSignedUrl(getR2Client(), cmd, { expiresIn: ttlSec });
   }
@@ -173,12 +186,14 @@ export async function mintSignedReadUrl(originUrl, attachmentRow, ttlSec = 900) 
     method: 'GET',
     expiresAt,
   });
-  return `${originUrl}/api/local-r2/${encodeURIComponent(attachmentRow.r2_key)}?exp=${expiresAt}&sig=${sig}`;
+  const params = { exp: String(expiresAt), sig };
+  if (download) params.download = '1';
+  return buildLocalSignedUrl(originUrl, attachmentRow.r2_key, params);
 }
 
 export async function commitRoomMediaUpload(db, { originUrl, roomId, attachmentId }) {
   const { rows } = await db.query(
-    `SELECT * FROM attachments WHERE id = $1 AND room_id = $2`,
+    `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = $1 AND room_id = $2`,
     [attachmentId, roomId]
   );
   const att = rows[0];
@@ -195,19 +210,23 @@ export async function commitRoomMediaUpload(db, { originUrl, roomId, attachmentI
       throw new Error('Uploaded object size did not match presigned ContentLength.');
     }
   } else {
-    const filePath = getLocalR2Path(att.r2_key);
-    if (!fs.existsSync(filePath)) {
+    // No R2: the bytes were already persisted to attachments.inline_bytes by the local-r2 PUT
+    // route (serverless-safe), which also mirrors to disk in dev. Verify length from the row.
+    const { rows: check } = await db.query(
+      `SELECT octet_length(inline_bytes) AS stored_len FROM attachments WHERE id = $1`,
+      [attachmentId]
+    );
+    const storedLen = check[0]?.stored_len ?? null;
+    if (storedLen == null) {
       throw new Error('Media object was not uploaded before commit.');
     }
-    const stat = fs.statSync(filePath);
-    if (stat.size !== Number(att.byte_length)) {
-      fs.unlinkSync(filePath);
+    if (Number(storedLen) !== Number(att.byte_length)) {
       throw new Error('Uploaded object size did not match presigned ContentLength.');
     }
   }
 
   const { rows: updated } = await db.query(
-    `UPDATE attachments SET status = 'committed' WHERE id = $1 RETURNING *`,
+    `UPDATE attachments SET status = 'committed' WHERE id = $1 RETURNING ${ATTACHMENT_META_COLUMNS}`,
     [attachmentId]
   );
   const signedUrl = await mintSignedReadUrl(originUrl, updated[0]);
@@ -219,7 +238,7 @@ export function getLocalR2Path(r2Key) {
   return path.resolve(process.cwd(), '.data', 'r2-local', safeRel);
 }
 
-export async function readRawAttachmentBytes(r2Key) {
+export async function readRawAttachmentBytes(r2Key, db = null) {
   if (isR2Configured()) {
     const res = await getR2Client().send(
       new GetObjectCommand({
@@ -229,6 +248,11 @@ export async function readRawAttachmentBytes(r2Key) {
     );
     const bytes = await res.Body.transformToByteArray();
     return Uint8Array.from(bytes);
+  }
+  // Non-R2: bytes live in attachments.inline_bytes (serverless-safe). Disk mirror is a dev nicety.
+  if (db) {
+    const { rows } = await db.query(`SELECT inline_bytes FROM attachments WHERE r2_key = $1 LIMIT 1`, [r2Key]);
+    if (rows[0]?.inline_bytes) return new Uint8Array(rows[0].inline_bytes);
   }
   const filePath = getLocalR2Path(r2Key);
   if (!fs.existsSync(filePath)) return null;
@@ -263,7 +287,7 @@ export async function ensurePdfText(db, attachmentRow) {
       pages: attachmentRow.transcript_text.split(PDF_PAGE_BREAK),
     };
   }
-  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key);
+  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
   if (!bytes || bytes.byteLength === 0) throw new Error('The PDF is not in storage.');
   const { totalPages, pages } = await extractPdfPages(bytes);
   await db.query(`UPDATE attachments SET transcript_text = $1, page_count = $2 WHERE id = $3`, [
@@ -272,6 +296,146 @@ export async function ensurePdfText(db, attachmentRow) {
     attachmentRow.id,
   ]);
   return { totalPages, pages };
+}
+
+// =============================================================================
+// Studio document text: markdown, text, csv, html, and OpenXML office files
+// =============================================================================
+
+const TEXT_CACHE_CAP = 256 * 1024; // 256 KB of cached text per attachment
+const TEXT_EXTRACT_KINDS = new Set(['markdown', 'text', 'csv', 'html', 'image']);
+
+// OpenXML containers we can read with the already-installed fflate (no new deps).
+const OPENXML_KINDS = {
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+    parts: (name) => name === 'word/document.xml',
+  },
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
+    parts: (name) => /^ppt\/slides\/slide\d+\.xml$/.test(name),
+  },
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+    parts: (name) => name === 'xl/sharedStrings.xml',
+  },
+};
+
+function decodeUtf8(bytes) {
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function stripHtmlToText(html) {
+  return String(html)
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function xmlText(xml) {
+  return String(xml)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function extractOpenXmlText(bytes, mimeType, fflate) {
+  const cfg = OPENXML_KINDS[mimeType];
+  if (!cfg) return null;
+  const files = fflate.unzipSync(new Uint8Array(bytes));
+  const chunks = [];
+  for (const [name, data] of Object.entries(files)) {
+    if (cfg.parts(name)) chunks.push(xmlText(decodeUtf8(data)));
+  }
+  return chunks.filter(Boolean).join('\n\n');
+}
+
+/**
+ * Whether this attachment kind supports server text extraction for AI reading + search.
+ */
+export function isTextExtractable(attachmentRow) {
+  if (!attachmentRow) return false;
+  if (attachmentRow.kind === 'pdf') return true;
+  if (OPENXML_KINDS[attachmentRow.mime_type]) return true;
+  if (attachmentRow.kind === 'image') return attachmentRow.mime_type === 'image/svg+xml';
+  return TEXT_EXTRACT_KINDS.has(attachmentRow.kind);
+}
+
+/**
+ * Extract and cache an attachment's readable text in `transcript_text` (bounded to 256 KB).
+ * Idempotent: a non-null transcript_text returns as-is. Returns { text, pageCount } or null
+ * when the kind is not extractable. PDFs delegate to ensurePdfText for page structure.
+ */
+export async function ensureAttachmentText(db, attachmentRow) {
+  if (!attachmentRow) return null;
+  if (attachmentRow.kind === 'pdf') {
+    const doc = await ensurePdfText(db, attachmentRow);
+    return { text: attachmentRow.transcript_text ?? null, pageCount: doc?.totalPages ?? null };
+  }
+  if (!isTextExtractable(attachmentRow)) return null;
+  if (attachmentRow.transcript_text != null) {
+    return { text: attachmentRow.transcript_text, pageCount: attachmentRow.page_count ?? null };
+  }
+  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
+  if (!bytes || bytes.byteLength === 0) return null;
+
+  let text = '';
+  try {
+    if (OPENXML_KINDS[attachmentRow.mime_type]) {
+      const fflate = await import('fflate');
+      text = extractOpenXmlText(bytes, attachmentRow.mime_type, fflate) || '';
+    } else if (attachmentRow.mime_type === 'text/html' || attachmentRow.mime_type === 'image/svg+xml') {
+      text = stripHtmlToText(decodeUtf8(bytes));
+    } else {
+      text = decodeUtf8(bytes);
+    }
+  } catch {
+    text = '';
+  }
+  if (text.length > TEXT_CACHE_CAP) text = `${text.slice(0, TEXT_CACHE_CAP)}\n\n…(truncated)`;
+
+  await db.query(`UPDATE attachments SET transcript_text = $1 WHERE id = $2`, [text, attachmentRow.id]);
+  return { text, pageCount: null };
+}
+
+/**
+ * Structured preview content for the in-house viewers: returns the extracted text plus
+ * enough metadata for the drawer/modal to render. Raw HTML is returned separately so the
+ * client can sandbox it. Capped like ensureAttachmentText.
+ */
+export async function readAttachmentPreviewContent(db, attachmentRow) {
+  if (!attachmentRow) return null;
+  const base = {
+    attachmentId: attachmentRow.id,
+    kind: attachmentRow.kind,
+    fileName: attachmentRow.file_name,
+    mimeType: attachmentRow.mime_type,
+    byteLength: attachmentRow.byte_length,
+    pageCount: attachmentRow.page_count ?? null,
+  };
+  if (!isTextExtractable(attachmentRow)) return { ...base, textContent: null };
+
+  // For HTML/SVG previews the drawer wants the raw markup to sandbox; others want text.
+  const wantsRaw = ['text/html', 'image/svg+xml'].includes(attachmentRow.mime_type);
+  if (wantsRaw) {
+    const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
+    const raw = bytes ? decodeUtf8(bytes) : '';
+    const capped = raw.length > TEXT_CACHE_CAP ? raw.slice(0, TEXT_CACHE_CAP) : raw;
+    return { ...base, textContent: capped, isRawMarkup: true };
+  }
+  const ensured = await ensureAttachmentText(db, attachmentRow);
+  return { ...base, textContent: ensured?.text ?? null };
 }
 
 export function mapAttachmentRow(row, signedUrl = null) {

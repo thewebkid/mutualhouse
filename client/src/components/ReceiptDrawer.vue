@@ -6,6 +6,7 @@ import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdow
 import { importRoomPacket, issueRoomPacket } from '../lib/mut/house-orchestration.js';
 import AppIcon from './AppIcon.vue';
 import CopyButton from './CopyButton.vue';
+import AttachmentViewer from './AttachmentViewer.vue';
 import { DOOR_LABELS } from './AiInhabitantCard.vue';
 
 const props = defineProps({
@@ -19,6 +20,7 @@ const TABS = [
   { id: 'receipt', label: 'Receipt' },
   { id: 'packet', label: 'Packet' },
   { id: 'memory', label: 'Memory' },
+  { id: 'reader', label: 'Reader' },
 ];
 
 const tab = computed(() => (TABS.some((t) => t.id === ui.inspectorTab) ? ui.inspectorTab : 'receipt'));
@@ -157,6 +159,29 @@ const unwovenCount = computed(() => props.room?.unwovenCount ?? 0);
 function openMemoryView() {
   ui.activeHouseView = 'memory';
   ui.inspectorTab = null;
+}
+
+// ---------------------------------------------------------------------------
+// Reader: an attachment opened side-by-side with the room
+// ---------------------------------------------------------------------------
+
+const readerAttachment = computed(() => {
+  if (!ui.inspectedAttachmentId || !props.room) return null;
+  for (const turn of props.room.turns) {
+    const found = turn.attachments?.find((a) => a.id === ui.inspectedAttachmentId);
+    if (found) return found;
+  }
+  return null;
+});
+
+function expandReader() {
+  ui.modalAttachmentId = ui.inspectedAttachmentId;
+}
+
+function downloadUrl(a) {
+  if (!a?.signedUrl) return null;
+  const sep = a.signedUrl.includes('?') ? '&' : '?';
+  return `${a.signedUrl}${sep}download=1`;
 }
 </script>
 
@@ -356,7 +381,7 @@ function openMemoryView() {
     </section>
 
     <!-- Quick memory -->
-    <section v-else class="stack" role="tabpanel">
+    <section v-else-if="tab === 'memory'" class="stack" role="tabpanel">
       <div>
         <p class="eyebrow">House Memory</p>
         <h2 class="card-title">{{ summary ? `Living Summary v${summary.version}` : 'Blank by default' }}</h2>
@@ -376,5 +401,98 @@ function openMemoryView() {
 
       <button type="button" class="btn" @click="openMemoryView">Open House Memory</button>
     </section>
+
+    <!-- Reader: an attached document beside the room -->
+    <section v-else class="reader-body" role="tabpanel">
+      <div v-if="!readerAttachment" class="empty">
+        <p class="serif-line">Nothing open to read.</p>
+        <p class="meta">Choose a document in the room to read it here, beside the conversation.</p>
+      </div>
+      <template v-else>
+        <div class="reader-head">
+          <div class="reader-title">
+            <span class="file-glyph file-glyph--sm">{{ readerAttachment.badgeLabel || 'FILE' }}</span>
+            <strong class="reader-name">{{ readerAttachment.fileName }}</strong>
+          </div>
+          <div class="reader-actions">
+            <button
+              type="button"
+              class="icon-btn icon-btn--sm"
+              title="Expand to full view"
+              aria-label="Expand to full view"
+              @click="expandReader"
+            >
+              <AppIcon name="fullscreen" />
+            </button>
+            <a
+              v-if="downloadUrl(readerAttachment)"
+              :href="downloadUrl(readerAttachment)"
+              :download="readerAttachment.fileName"
+              class="icon-btn icon-btn--sm"
+              title="Download"
+              aria-label="Download"
+            >
+              <AppIcon name="download" />
+            </a>
+          </div>
+        </div>
+        <div class="reader-scroll">
+          <AttachmentViewer :house="house" :room="room" :attachment="readerAttachment" density="compact" />
+        </div>
+      </template>
+    </section>
   </div>
 </template>
+
+<style lang="scss" scoped>
+.reader-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+}
+
+.reader-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border-light);
+  margin-bottom: var(--space-3);
+}
+
+.reader-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.reader-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-heading);
+  font-size: 0.95rem;
+}
+
+.reader-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.reader-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.file-glyph--sm {
+  width: 2rem;
+  height: 2.5rem;
+  font-size: 0.6rem;
+}
+</style>

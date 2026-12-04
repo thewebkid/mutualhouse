@@ -17,6 +17,7 @@ import {
   mapSummaryRow,
 } from './memory-service.js';
 import {
+  ATTACHMENT_META_COLUMNS,
   mapAttachmentRow,
   mapCallRow,
   mintSignedReadUrl,
@@ -308,11 +309,11 @@ export async function hydrateHouseForViewer(
   const attRes =
     turnLimitPerRoom == null
       ? await db.query(
-          `SELECT * FROM attachments WHERE house_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
+          `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE house_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
           [houseRow.id]
         )
       : await db.query(
-          `SELECT * FROM attachments
+          `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments
            WHERE house_id = $1 AND status = 'committed' AND turn_id = ANY($2::text[])
            ORDER BY created_at ASC`,
           [houseRow.id, loadedTurnIds]

@@ -440,7 +440,7 @@ describe('The Now — End-to-End Multi-Door Mutual House Server', () => {
         },
       })
     ).json();
-    expect(presignRes.uploadUrl).toContain('/api/local-r2/');
+    expect(presignRes.uploadUrl).toContain('/api/local-r2');
 
     const uploadPath = new URL(presignRes.uploadUrl).pathname + new URL(presignRes.uploadUrl).search;
 

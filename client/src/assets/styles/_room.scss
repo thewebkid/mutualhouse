@@ -733,11 +733,29 @@ li.rail-item {
   border-radius: var(--radius-lg);
   color: var(--text);
   text-decoration: none;
+  cursor: pointer;
   transition: border-color var(--duration) var(--ease);
 
-  &:hover {
+  &:hover,
+  &:focus-visible {
     color: var(--text);
     border-color: var(--primary);
+    outline: none;
+  }
+}
+
+.file-card-text {
+  min-width: 0;
+}
+
+.file-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+
+  .icon-btn {
+    text-decoration: none;
   }
 }
 

@@ -1,5 +1,93 @@
 import { buildDef, buildInstanceFromDef, getDef } from '../lib/model-util.js';
 
+// Studio & Hearth attachment taxonomy: one source of truth for what a room accepts, so the
+// composer's client-side filter and the server's presigner always agree (see design.md).
+// Extensions the House will not carry: video, source code, config dumps, executables.
+const STUDIO_TYPES = {
+  md: { kind: 'markdown', mimeType: 'text/markdown', previewMode: 'drawer', badge: 'MD', label: 'Markdown document' },
+  markdown: { kind: 'markdown', mimeType: 'text/markdown', previewMode: 'drawer', badge: 'MD', label: 'Markdown document' },
+  txt: { kind: 'text', mimeType: 'text/plain', previewMode: 'drawer', badge: 'TXT', label: 'Plain text note' },
+  rtf: { kind: 'file', mimeType: 'application/rtf', previewMode: 'download', badge: 'RTF', label: 'Rich text document' },
+  epub: { kind: 'file', mimeType: 'application/epub+zip', previewMode: 'download', badge: 'EPUB', label: 'Ebook' },
+  pdf: { kind: 'pdf', mimeType: 'application/pdf', previewMode: 'modal', badge: 'PDF', label: 'PDF document' },
+  csv: { kind: 'csv', mimeType: 'text/csv', previewMode: 'modal', badge: 'CSV', label: 'Spreadsheet table' },
+  tsv: { kind: 'csv', mimeType: 'text/tab-separated-values', previewMode: 'modal', badge: 'TSV', label: 'Spreadsheet table' },
+  xlsx: { kind: 'file', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', previewMode: 'download', badge: 'XLSX', label: 'Excel workbook' },
+  xls: { kind: 'file', mimeType: 'application/vnd.ms-excel', previewMode: 'download', badge: 'XLS', label: 'Excel workbook' },
+  ods: { kind: 'file', mimeType: 'application/vnd.oasis.opendocument.spreadsheet', previewMode: 'download', badge: 'ODS', label: 'Spreadsheet' },
+  docx: { kind: 'file', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', previewMode: 'download', badge: 'DOCX', label: 'Word document' },
+  doc: { kind: 'file', mimeType: 'application/msword', previewMode: 'download', badge: 'DOC', label: 'Word document' },
+  odt: { kind: 'file', mimeType: 'application/vnd.oasis.opendocument.text', previewMode: 'download', badge: 'ODT', label: 'Text document' },
+  pptx: { kind: 'file', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', previewMode: 'download', badge: 'PPTX', label: 'Slide deck' },
+  ppt: { kind: 'file', mimeType: 'application/vnd.ms-powerpoint', previewMode: 'download', badge: 'PPT', label: 'Slide deck' },
+  odp: { kind: 'file', mimeType: 'application/vnd.oasis.opendocument.presentation', previewMode: 'download', badge: 'ODP', label: 'Slide deck' },
+  html: { kind: 'html', mimeType: 'text/html', previewMode: 'drawer', badge: 'HTML', label: 'Web document' },
+  htm: { kind: 'html', mimeType: 'text/html', previewMode: 'drawer', badge: 'HTML', label: 'Web document' },
+  svg: { kind: 'image', mimeType: 'image/svg+xml', previewMode: 'modal', badge: 'SVG', label: 'Vector diagram' },
+  png: { kind: 'image', mimeType: 'image/png', previewMode: 'modal', badge: 'PNG', label: 'Image' },
+  jpg: { kind: 'image', mimeType: 'image/jpeg', previewMode: 'modal', badge: 'JPG', label: 'Image' },
+  jpeg: { kind: 'image', mimeType: 'image/jpeg', previewMode: 'modal', badge: 'JPG', label: 'Image' },
+  webp: { kind: 'image', mimeType: 'image/webp', previewMode: 'modal', badge: 'WEBP', label: 'Image' },
+  gif: { kind: 'image', mimeType: 'image/gif', previewMode: 'modal', badge: 'GIF', label: 'Image' },
+  avif: { kind: 'image', mimeType: 'image/avif', previewMode: 'modal', badge: 'AVIF', label: 'Image' },
+  m4a: { kind: 'audio', mimeType: 'audio/mp4', previewMode: 'inline', badge: 'M4A', label: 'Audio' },
+  mp3: { kind: 'audio', mimeType: 'audio/mpeg', previewMode: 'inline', badge: 'MP3', label: 'Audio' },
+  wav: { kind: 'audio', mimeType: 'audio/wav', previewMode: 'inline', badge: 'WAV', label: 'Audio' },
+  ogg: { kind: 'audio', mimeType: 'audio/ogg', previewMode: 'inline', badge: 'OGG', label: 'Audio' },
+  aac: { kind: 'audio', mimeType: 'audio/aac', previewMode: 'inline', badge: 'AAC', label: 'Audio' },
+  webm: { kind: 'audio', mimeType: 'audio/webm', previewMode: 'inline', badge: 'WEBM', label: 'Audio' },
+};
+
+// Browsers sometimes lie or know nothing; map what they do report back onto the taxonomy above.
+const MIME_TO_EXT = Object.fromEntries(
+  Object.entries(STUDIO_TYPES)
+    .map(([ext, def]) => [def.mimeType, ext])
+);
+// A few well-known aliases
+MIME_TO_EXT['text/x-markdown'] = 'md';
+MIME_TO_EXT['audio/x-m4a'] = 'm4a';
+MIME_TO_EXT['audio/mp3'] = 'mp3';
+
+export const STUDIO_ATTACHMENT_ACCEPT = [
+  ...new Set([
+    ...Object.keys(STUDIO_TYPES).map((ext) => `.${ext}`),
+    ...Object.keys(MIME_TO_EXT),
+    'image/*',
+    'audio/*',
+  ]),
+].join(',');
+
+/**
+ * Normalizes what a room may attach, with filename-extension fallback when the browser
+ * reports an empty or generic `application/octet-stream` type (common on Windows for .md/.csv).
+ * Returns null for anything outside the allowlist (video, code, config dumps, executables).
+ */
+export function resolveStudioAttachmentType({ fileName = '', mimeType = '' } = {}) {
+  const name = String(fileName || '');
+  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const rawMime = String(mimeType || '').trim().toLowerCase();
+
+  // Browser gave a real type: honor it only when the House knows it.
+  if (rawMime && rawMime !== 'application/octet-stream') {
+    const byMime = MIME_TO_EXT[rawMime];
+    if (byMime) return { ...STUDIO_TYPES[byMime], fileName: name };
+    if (rawMime.startsWith('image/') && rawMime !== 'image/svg+xml') {
+      // Any raster image the browser paints (bmp, tiff, heic, ...) travels as an image card;
+      // svg must carry the exact taxonomy entry because it is served with download disposition.
+      return { kind: 'image', mimeType: rawMime, previewMode: 'modal', badge: ext.toUpperCase() || 'IMG', label: 'Image', fileName: name };
+    }
+    if (rawMime.startsWith('audio/')) {
+      return { kind: 'audio', mimeType: rawMime, previewMode: 'inline', badge: ext.toUpperCase() || 'AUDIO', label: 'Audio', fileName: name };
+    }
+    return null;
+  }
+
+  // No usable MIME: trust the extension.
+  const byExt = STUDIO_TYPES[ext];
+  if (byExt) return { ...byExt, fileName: name };
+  return null;
+}
+
 export class Attachment {
   static props = [
     'id',
@@ -43,6 +131,36 @@ export class Attachment {
 
   get isPdf() {
     return this.kind === 'pdf';
+  }
+
+  // Where this attachment opens when its card is clicked (see RoomTimeline).
+  get previewMode() {
+    const ext = this.fileName?.split('.').pop()?.toLowerCase() ?? '';
+    const meta = STUDIO_TYPES[ext] ?? null;
+    if (this.kind === 'audio') return 'inline';
+    if (this.kind === 'image') return 'modal';
+    if (this.kind === 'pdf') return 'modal';
+    if (meta) return meta.previewMode;
+    if (this.kind === 'csv') return 'modal';
+    if (this.kind === 'markdown' || this.kind === 'text' || this.kind === 'html') return 'drawer';
+    return 'download';
+  }
+
+  get badgeLabel() {
+    if (this.isPdf) return 'PDF';
+    if (this.isAudio) return 'AUDIO';
+    const ext = this.fileName?.split('.').pop()?.toLowerCase() ?? '';
+    return STUDIO_TYPES[ext]?.badge ?? (ext ? ext.toUpperCase().slice(0, 4) : 'FILE');
+  }
+
+  get canOpenInNewTab() {
+    // HTML and SVG are always served with attachment disposition; the new-tab path is a download.
+    return !['html', 'svg'].includes(this.fileName?.split('.').pop()?.toLowerCase() ?? '');
+  }
+
+  // Only markdown and plain text can flow into the composer as words.
+  get canInsertIntoTurn() {
+    return ['markdown', 'text'].includes(this.kind);
   }
 
   get def() {
@@ -115,6 +233,8 @@ export function inferAttachmentKind(mimeType = '') {
   if (m.startsWith('audio/')) return 'audio';
   if (m.startsWith('image/')) return 'image';
   if (m === 'application/pdf') return 'pdf';
+  const byMime = MIME_TO_EXT[m];
+  if (byMime) return STUDIO_TYPES[byMime].kind;
   return 'file';
 }
 

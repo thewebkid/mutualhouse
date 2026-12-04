@@ -7,7 +7,7 @@ import {
   mapSealRow,
   mapTurnRow,
 } from './house-service.js';
-import { mapAttachmentRow, mintSignedReadUrl } from './media-and-calls.js';
+import { ATTACHMENT_META_COLUMNS, mapAttachmentRow, mintSignedReadUrl } from './media-and-calls.js';
 import { emitRoomWake } from './wake-bus.js';
 import {
   dispatchInvocationWebhooks,
@@ -302,7 +302,7 @@ export async function executeRoomCommand(
       if (attachmentIds.length > 0) {
         for (const attId of attachmentIds) {
           const { rows: attRows } = await tx.query(
-            `UPDATE attachments SET turn_id = $1 WHERE id = $2 AND room_id = $3 AND status = 'committed' RETURNING *`,
+            `UPDATE attachments SET turn_id = $1 WHERE id = $2 AND room_id = $3 AND status = 'committed' RETURNING ${ATTACHMENT_META_COLUMNS}`,
             [turnId, attId, roomId]
           );
           if (attRows[0]) {
@@ -626,7 +626,7 @@ export async function fetchSealTurnsInTx(tx, sealId, originUrl = '') {
   const out = [];
   for (const t of turnRows) {
     const { rows: attRows } = await tx.query(
-      `SELECT * FROM attachments WHERE turn_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
+      `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE turn_id = $1 AND status = 'committed' ORDER BY created_at ASC`,
       [t.id]
     );
     const mappedAtts = [];
