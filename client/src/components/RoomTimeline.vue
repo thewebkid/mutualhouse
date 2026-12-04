@@ -18,6 +18,7 @@ import {
 } from '../lib/mut/house-orchestration.js';
 import { COOLDOWN_MS, MAX_TURNS, RESTING_TURNS, sentinelIndex } from '../lib/timeline-buffer.js';
 import { renderMarkdown, formatShortDate, formatShortTime } from '../lib/markdown.js';
+import { attachmentFileUrl, downloadAttachment } from '../lib/attachment-links.js';
 import { signatureStyle } from '../lib/signature.js';
 import { createSwipeReply } from '../lib/swipe-reply.js';
 import { canInspectTurn, unmentionedNames } from '../lib/turn-display.js';
@@ -154,6 +155,38 @@ function jumpTo(turnId) {
 
 function openImage(att) {
   lightbox.value = { src: att.signedUrl, alt: att.alt || att.fileName || 'Image attachment' };
+}
+
+// An attachment card's primary click routes by its studio previewMode: prose/markup to the
+// right-rail Reader, spatial artifacts to the center modal, office files straight to download.
+function openAttachment(att) {
+  if (!att) return;
+  let mode = att.previewMode;
+  // The right-rail Reader sits behind the call theater, so while a call fills the screen (this
+  // timeline is also the call's chat drawer) a reading opens in the modal, which sits above it.
+  const call = globalState.call;
+  if (mode === 'drawer' && call.status !== 'idle' && call.viewMode !== 'minimized') mode = 'modal';
+
+  if (mode === 'drawer') {
+    ui.inspectedAttachmentId = att.id;
+    ui.inspectorTab = 'reader';
+  } else if (mode === 'modal') {
+    ui.modalAttachmentId = att.id;
+  } else {
+    downloadAttachment(props.room.id, att);
+  }
+}
+
+function fileHref(att, opts) {
+  return attachmentFileUrl(props.room.id, att.id, opts);
+}
+
+function attachmentActionLabel(att) {
+  switch (att.previewMode) {
+    case 'drawer': return 'Read beside the room';
+    case 'modal': return 'Click to preview';
+    default: return 'Download to open';
+  }
 }
 
 function isNearBottom() {
@@ -556,16 +589,41 @@ onBeforeUnmount(() => {
                     <img :src="att.signedUrl" :alt="att.alt || att.fileName || 'Image attachment'" loading="lazy" :width="att.width || undefined" :height="att.height || undefined" />
                   </button>
 
-                  <a v-else :href="att.signedUrl" target="_blank" rel="noopener" class="file-card">
-                    <span class="file-glyph">{{ att.isPdf ? 'PDF' : 'FILE' }}</span>
-                    <span class="row-grow">
-                      <span class="label">{{ att.fileName || 'Attachment' }}</span><br />
-                      <span class="meta">
-                        <template v-if="att.pageCount">{{ att.pageCount }} pages · </template>Open in a new tab
+                  <div v-else class="file-card">
+                    <button type="button" class="file-card-main" @click="openAttachment(att)">
+                      <span class="file-glyph">{{ att.badgeLabel || 'FILE' }}</span>
+                      <span class="row-grow file-card-text">
+                        <span class="label">{{ att.fileName || 'Attachment' }}</span><br />
+                        <span class="meta">
+                          <template v-if="att.pageCount">{{ att.pageCount }} pages · </template>{{ attachmentActionLabel(att) }}
+                        </span>
                       </span>
+                    </button>
+                    <span class="file-card-actions">
+                      <a
+                        v-if="att.canOpenInNewTab"
+                        :href="fileHref(att)"
+                        target="_blank"
+                        rel="noopener"
+                        class="icon-btn icon-btn--sm"
+                        title="Open in a new tab"
+                        aria-label="Open in a new tab"
+                        @click.stop
+                      >
+                        <AppIcon name="external" />
+                      </a>
+                      <a
+                        :href="fileHref(att, { download: true })"
+                        :download="att.fileName"
+                        class="icon-btn icon-btn--sm"
+                        title="Download"
+                        aria-label="Download"
+                        @click.stop
+                      >
+                        <AppIcon name="download" />
+                      </a>
                     </span>
-                    <AppIcon name="external" />
-                  </a>
+                  </div>
                 </template>
               </div>
 

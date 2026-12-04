@@ -400,6 +400,17 @@ defineExpose({
       .run();
   },
   isEmpty: () => editor.isEmpty,
+  // Append a dropped .md/.txt file's words at the end of the current draft, as formatted Markdown.
+  insertMarkdown(markdown) {
+    if (!markdown || !String(markdown).trim()) return;
+    const html = loadHtml(String(markdown));
+    const needsBreak = !editor.isEmpty;
+    editor
+      .chain()
+      .focus('end')
+      .insertContent(needsBreak ? `<p></p>${html}` : html)
+      .run();
+  },
 });
 </script>
 

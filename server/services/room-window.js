@@ -1,6 +1,6 @@
 import { Turn } from '../../shared/models/turn.js';
 import { mapTurnRow } from './house-service.js';
-import { mapAttachmentRow, mintSignedReadUrl } from './media-and-calls.js';
+import { ATTACHMENT_META_COLUMNS, mapAttachmentRow, mintSignedReadUrl } from './media-and-calls.js';
 
 /** What a reader gets by default: the most recent turns, verbatim. Everything older is summarized or asked for. */
 export const TAIL_TURNS = 35;
@@ -63,7 +63,7 @@ export async function loadRoomWindow(
   const attachmentsByTurn = new Map();
   if (rows.length) {
     const { rows: attRows } = await db.query(
-      `SELECT * FROM attachments WHERE turn_id = ANY($1::text[]) AND status = 'committed' ORDER BY created_at ASC`,
+      `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE turn_id = ANY($1::text[]) AND status = 'committed' ORDER BY created_at ASC`,
       [rows.map((r) => r.id)]
     );
     for (const a of attRows) {

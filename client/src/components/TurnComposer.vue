@@ -1,7 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
-import { globalState, showError } from '../lib/state.js';
+import {
+  canInsertKindIntoTurn,
+  resolveStudioAttachmentType,
+  STUDIO_ATTACHMENT_ACCEPT,
+} from '@shared/models/turn.js';
+import { api } from '../lib/api.js';
+import { getActiveRoom, globalState, showError } from '../lib/state.js';
 import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
 import {
   cancelVoiceRecording,
@@ -25,8 +31,6 @@ const MARKS = [
   { id: 'critique', label: 'Critique' },
   { id: 'decision', label: 'Decision' },
 ];
-const ATTACHABLE = /^(image\/|audio\/|application\/pdf$)/;
-
 const ui = globalState.ui;
 const voice = globalState.voice;
 
@@ -37,6 +41,8 @@ const kind = ref('turn');
 const sealMode = ref('none');
 const showSeal = ref(false);
 const pending = ref([]);
+// Source File for each pending attachment, kept so .md/.txt can flow into the editor on demand.
+const pendingFiles = new Map();
 const uploading = ref(false);
 const sending = ref(false);
 
@@ -206,6 +212,7 @@ function resetAfterSend() {
   sealMode.value = 'none';
   showSeal.value = false;
   pending.value = [];
+  pendingFiles.clear();
 }
 
 async function send() {
@@ -262,15 +269,27 @@ function pickFiles() {
 async function uploadFiles(files) {
   const list = Array.from(files || []);
   if (!list.length) return;
-  const accepted = list.filter((f) => ATTACHABLE.test(f.type || ''));
-  if (!accepted.length) {
-    showError('Only images, PDFs and audio can be attached here.');
-    return;
+  // Resolve against the shared studio allowlist (extension fallback for empty/generic MIME).
+  const accepted = [];
+  const rejected = [];
+  for (const f of list) {
+    if (resolveStudioAttachmentType({ fileName: f.name, mimeType: f.type || '' })) accepted.push(f);
+    else rejected.push(f.name || 'a file');
   }
+  if (rejected.length) {
+    // Name what was left out, whether or not anything else could be attached.
+    showError(
+      `${rejected.join(', ')} can't be attached here. Documents, spreadsheets, PDFs, images and audio can; code, data configs, video and programs can't.`
+    );
+  }
+  if (!accepted.length) return;
   uploading.value = true;
   try {
     for (const file of accepted) {
+      // Remember the room the file went to: that is where an unposted file is taken back from.
+      const roomId = getActiveRoom()?.id ?? props.room.id;
       const att = await uploadRoomFile(file);
+      pendingFiles.set(att.id, { file, roomId });
       pending.value.push(att);
     }
   } catch (err) {
@@ -286,8 +305,32 @@ async function onFiles(ev) {
   await uploadFiles(files);
 }
 
+function canInsertIntoTurn(att) {
+  return canInsertKindIntoTurn(att?.kind);
+}
+
+// Fold a .md/.txt attachment's words into the editor and drop it from the pending strip.
+async function insertIntoMessage(attachmentId) {
+  const entry = pendingFiles.get(attachmentId);
+  if (!entry) return;
+  let text;
+  try {
+    text = await entry.file.text();
+  } catch (err) {
+    showError(err.message || 'That file could not be read.');
+    return;
+  }
+  editor.value?.insertMarkdown(text);
+  removePending(attachmentId);
+}
+
+// Drop a chip. The file was already uploaded, so take it back too: an unposted upload would otherwise
+// sit in storage (and, without R2, in the database) forever. Best effort; the chip goes either way.
 function removePending(id) {
+  const entry = pendingFiles.get(id);
+  pendingFiles.delete(id);
   pending.value = pending.value.filter((a) => a.id !== id);
+  if (entry?.roomId) api.discardUpload(entry.roomId, id).catch(() => {});
 }
 
 function excerpt(text = '') {
@@ -380,6 +423,13 @@ function excerpt(text = '') {
       <div v-if="pending.length || uploading" class="attach-strip">
         <span v-for="a in pending" :key="a.id" class="chip is-active">
           {{ a.fileName || a.kind }}
+          <button
+            v-if="canInsertIntoTurn(a)"
+            type="button"
+            class="chip-action quiet-btn"
+            :title="`Put ${a.fileName}'s words into the message`"
+            @click="insertIntoMessage(a.id)"
+          >Insert into message</button>
           <button type="button" class="chip-x quiet-btn" :aria-label="`Remove ${a.fileName || 'attachment'}`" @click="removePending(a.id)">×</button>
         </span>
         <span v-if="uploading" class="meta">Uploading…</span>
@@ -405,13 +455,13 @@ function excerpt(text = '') {
             ref="fileInput"
             type="file"
             class="visually-hidden"
-            accept="image/*,application/pdf,audio/*"
+            :accept="STUDIO_ATTACHMENT_ACCEPT"
             multiple
             tabindex="-1"
             aria-hidden="true"
             @change="onFiles"
           />
-          <button type="button" class="icon-btn" aria-label="Attach image, PDF or audio" title="Attach" :disabled="uploading" @click="pickFiles">
+          <button type="button" class="icon-btn" aria-label="Attach a file" title="Attach" :disabled="uploading" @click="pickFiles">
             <AppIcon name="paperclip" />
           </button>
           <button

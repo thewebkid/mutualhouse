@@ -28,7 +28,7 @@ import {
   searchHouseRecordsInDb,
   summaryNudgeFor,
 } from '../services/memory-service.js';
-import { ensurePdfText, readRawAttachmentBytes } from '../services/media-and-calls.js';
+import { ATTACHMENT_META_COLUMNS, ensureAttachmentText, ensurePdfText, isTextExtractable, readRawAttachmentBytes } from '../services/media-and-calls.js';
 import { Turn } from '../../shared/models/turn.js';
 import { randomId } from '../services/crypto.js';
 import {
@@ -720,7 +720,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Search what the house has said',
           description:
-            'Find earlier conversation: episode summaries, turns, and the text of voice notes and PDFs. Use it when someone asks you to remember something from before. Search by words (query), by time (from / to), or both: for "what was said Sept 4 around 6pm?" leave query out and give from and to, such as from 2026-09-04T17:30:00-07:00 and to 2026-09-04T18:30:00-07:00, and you get that window oldest first. Every turn is stamped in UTC. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
+            'Find earlier conversation: episode summaries, turns, and the text of voice notes, PDFs, and documents (Markdown, text, CSV, HTML, Word, Excel, PowerPoint). Use it when someone asks you to remember something from before. Search by words (query), by time (from / to), or both: for "what was said Sept 4 around 6pm?" leave query out and give from and to, such as from 2026-09-04T17:30:00-07:00 and to 2026-09-04T18:30:00-07:00, and you get that window oldest first. Every turn is stamped in UTC. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
           inputSchema: {
             query: z
               .string()
@@ -763,7 +763,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Open a file from a room',
           description:
-            'Open an image, PDF, or voice note shared in a room you can read. An image comes back as a picture. A PDF comes back as text, a few pages at a time (fromPage and toPage, at most 15 pages per call). A voice note comes back as its transcript. Records a receipt of what you opened. Find attachment ids in house_read and house_search.',
+            'Open an image, PDF, voice note, or document shared in a room you can read. An image comes back as a picture. A PDF comes back as text, a few pages at a time (fromPage and toPage, at most 15 pages per call). A voice note comes back as its transcript. Markdown, text, CSV, HTML, and Word/Excel/PowerPoint documents come back as their extracted text. Records a receipt of what you opened. Find attachment ids in house_read and house_search.',
           inputSchema: {
             attachmentId: z.string().describe('The id shown beside the file, e.g. att_…'),
             fromPage: z.number().int().min(1).optional().describe('PDF: first page to return (default 1)'),
@@ -783,7 +783,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
           // Not found, not readable, and sealed away all look the same, so a file cannot be probed for
           const missing = () => new Error('Attachment not found.');
           const { rows } = await db.query(
-            `SELECT * FROM attachments WHERE id = $1 AND house_id = $2 AND status = 'committed' LIMIT 1`,
+            `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = $1 AND house_id = $2 AND status = 'committed' LIMIT 1`,
             [attachmentId, fullHouse.id]
           );
           const att = rows[0];
@@ -815,7 +815,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 structuredContent: { ...base, tooLarge: true },
               };
             }
-            const bytes = await readRawAttachmentBytes(att.r2_key);
+            const bytes = await readRawAttachmentBytes(att.r2_key, db);
             if (!bytes) throw missing();
             return {
               content: [
@@ -865,6 +865,29 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 },
               ],
               structuredContent: { ...base, hasTranscript: Boolean(att.transcript_text) },
+            };
+          }
+
+          // Studio documents: markdown, text, csv, html, svg, and OpenXML office files read as text.
+          if (isTextExtractable(att)) {
+            let text;
+            try {
+              const ensured = await ensureAttachmentText(db, att);
+              text = ensured?.text ?? '';
+            } catch (err) {
+              throw new Error(`This document could not be read (${err.message}).`);
+            }
+            const empty = !text || !text.trim();
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: empty
+                    ? `${head}\n\nNo readable text could be extracted from this ${att.file_name} document.`
+                    : `${head}\n\n${text}`,
+                },
+              ],
+              structuredContent: { ...base, hasText: !empty },
             };
           }
 

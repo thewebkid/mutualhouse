@@ -9,6 +9,7 @@ import {
   Constitution,
 } from '@shared/models/index.js';
 import { api } from '../api.js';
+import { resolveStudioAttachmentType } from '@shared/models/turn.js';
 import { PAGE_TURNS, RESTING_TURNS, overflowAfter } from '../timeline-buffer.js';
 import { WAKING_MS, clearWaking, globalState, getActiveRoom, markWaking, showError, showNotice } from '../state.js';
 
@@ -859,7 +860,11 @@ export async function applyHouseStarterKit({ name, purpose = '', fourSections })
 export async function uploadRoomFile(file, extraMeta = {}) {
   const room = getActiveRoom();
   if (!room) throw new Error('No active room.');
-  const mimeType = file.type || 'application/octet-stream';
+  // Normalize through the shared studio allowlist so the signed Content-Type always matches
+  // what the server validated (Windows often leaves file.type empty for .md/.csv).
+  const resolved = resolveStudioAttachmentType({ fileName: file.name || '', mimeType: file.type || '' });
+  if (!resolved) throw new Error('This file type is not attachable here.');
+  const mimeType = resolved.mimeType;
   const presigned = await api.presignUpload(room.id, {
     fileName: file.name || `note-${Date.now()}`,
     mimeType,

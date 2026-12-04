@@ -515,6 +515,11 @@
     &.has-drawer {
       grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--drawer-width);
     }
+
+    // The Reader wants more room than a receipt: widen the drawer while a document is open.
+    &.has-drawer.reader-open {
+      grid-template-columns: var(--rail-width) minmax(0, 1fr) min(44vw, 34rem);
+    }
   }
 }
 
@@ -669,6 +674,10 @@
       transform: translateX(0);
       visibility: visible;
       transition: transform var(--duration) var(--ease);
+    }
+
+    .reader-open & {
+      width: min(80vw, 34rem);
     }
   }
 

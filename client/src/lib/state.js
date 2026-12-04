@@ -33,9 +33,11 @@ export const globalState = reactive({
     density: savedPrefs.density, // 'comfortable' | 'compact'
     turnNumbers: savedPrefs.turnNumbers, // show #seq in every byline
     mobileNavOpen: false,
-    inspectorTab: null, // null | 'receipt' | 'packet' | 'memory' | 'inhabitants'
+    inspectorTab: null, // null | 'receipt' | 'packet' | 'memory' | 'inhabitants' | 'reader'
     inspectedTurnId: null,
     inspectedReceiptId: null,
+    inspectedAttachmentId: null, // open in the right-rail Reader when inspectorTab === 'reader'
+    modalAttachmentId: null, // open in the center AttachmentModal (pdf, csv, image, expanded reader)
     activeHouseView: 'room', // 'room' | 'memory' | 'constitution' | 'housekeeping'
     replyingToTurnId: null,
     newlyMintedKey: null, // shown once after minting mh_... key

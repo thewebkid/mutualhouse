@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { strToU8, zipSync } from 'fflate';
-import { readRawAttachmentBytes } from './media-and-calls.js';
+import { ATTACHMENT_META_COLUMNS, readRawAttachmentBytes } from './media-and-calls.js';
 
 /**
  * Phase 1b Task 8.4: 1-Click Walk-Away Sovereignty Export (`.zip`).
@@ -37,12 +37,12 @@ export async function buildHouseExportZipBytes(db, { fullHouse }) {
 
   // Include committed R2 / local media blobs so no House media is stranded
   const { rows: attRows } = await db.query(
-    `SELECT * FROM attachments WHERE house_id = $1 AND status = 'committed'`,
+    `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE house_id = $1 AND status = 'committed'`,
     [fullHouse.id]
   );
   for (const att of attRows) {
     try {
-      const rawBytes = await readRawAttachmentBytes(att.r2_key);
+      const rawBytes = await readRawAttachmentBytes(att.r2_key, db);
       if (rawBytes) {
         zipEntries[`media/${att.id}-${att.file_name}`] = rawBytes;
       }

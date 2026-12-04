@@ -1,22 +1,7 @@
 import { getApp } from '../server/app.js';
+import { restoreRewrittenRequest } from '../server/vercel-rewrite.js';
 
 export const maxDuration = 300;
-
-function restoreRewrittenRequest(request) {
-  const url = new URL(request.url);
-  const rewrittenPath = url.searchParams.get('__mh_path');
-  if (!rewrittenPath) return request;
-
-  url.pathname = rewrittenPath.startsWith('/') ? rewrittenPath : `/${rewrittenPath}`;
-  url.searchParams.delete('__mh_path');
-
-  return new Request(url.toString(), {
-    method: request.method,
-    headers: request.headers,
-    body: request.method === 'GET' || request.method === 'HEAD' ? undefined : request.body,
-    duplex: request.method === 'GET' || request.method === 'HEAD' ? undefined : 'half',
-  });
-}
 
 async function dispatch(request) {
   try {

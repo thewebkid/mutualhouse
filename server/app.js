@@ -10,6 +10,7 @@ import {
   canModerateAiParticipation,
 } from '../shared/models/inhabitant.js';
 import { slugify } from '../shared/lib/model-util.js';
+import { Turn, isActiveContentMime } from '../shared/models/turn.js';
 import { buildWelcomeMarkdown, normalizeByokProvider } from '../shared/lib/ai-hosts.js';
 import { getDb } from './db/index.js';
 import {
@@ -49,6 +50,7 @@ import {
   hydrateHouseForViewer,
   mapInhabitantRow,
   mapReceiptRow,
+  mapTurnRow,
   setAiParticipationModeInDb,
   updateInhabitantInDb,
   viewerRowCanConfigureAi,
@@ -75,17 +77,26 @@ import {
   searchHouseRecordsInDb,
 } from './services/memory-service.js';
 import {
+  ATTACHMENT_META_COLUMNS,
   appendCallSignalInDb,
   buildLocalMediaSignature,
   commitRoomMediaUpload,
-  ensurePdfText,
+  contentDispositionAttachment,
+  deleteUnpostedAttachment,
+  ensureAttachmentText,
+  getLocalObjectMeta,
   getLocalR2Path,
   heartbeatRoomCallInDb,
+  isTextExtractable,
   joinRoomCallInDb,
   leaveRoomCallInDb,
+  mintSignedReadUrl,
   pollCallStateInDb,
   presignInhabitantAvatar,
   presignRoomMediaUpload,
+  readAttachmentPreviewContent,
+  readRawAttachmentBytes,
+  storeLocalUpload,
 } from './services/media-and-calls.js';
 import { transcribeAudioAttachmentSibling } from './services/byok-runner.js';
 import { buildHouseExportZipBytes } from './services/export-service.js';
@@ -1709,25 +1720,97 @@ export function createServerApp() {
 
     // Fire non-blocking Phase 1b sibling audio transcription when OPENAI_API_KEY is present
     if (attachment.kind === 'audio') {
-      db.query(`SELECT * FROM attachments WHERE id = $1`, [attachmentId])
+      db.query(`SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = $1`, [attachmentId])
         .then(({ rows }) => transcribeAudioAttachmentSibling(db, { attachmentRow: rows[0] }))
         .catch(() => {});
-    } else if (attachment.kind === 'pdf') {
+    } else if (isTextExtractable(attachment)) {
       // Read the text once, now, so it is there for whoever opens or searches the file next
       trackDelivery(
         db
-          .query(`SELECT * FROM attachments WHERE id = $1`, [attachmentId])
-          .then(({ rows }) => ensurePdfText(db, rows[0]))
-          .catch((err) => console.warn('[pdf]', err.message))
+          .query(`SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = $1`, [attachmentId])
+          .then(({ rows }) => ensureAttachmentText(db, rows[0]))
+          .catch((err) => console.warn('[attachment-text]', err.message))
       );
     }
 
     return c.json({ attachment });
   });
 
-  // Local signed object storage endpoint enforcing identical exact-byte & MIME rules as R2
-  app.put('/api/local-r2/:r2Key', async (c) => {
-    const r2Key = decodeURIComponent(c.req.param('r2Key'));
+  // A posted attachment this viewer may see: committed, on a turn, and not on a turn an open seal
+  // hides from them. Not found, sealed away, and never posted all answer the same 404.
+  // Metadata columns only: the bytes (`inline_bytes`) are never pulled just to check visibility.
+  async function loadVisibleAttachment(c, db, roomId) {
+    const auth = await requireRoomViewer(c, db, roomId);
+    if (auth.error) return { error: auth.error };
+
+    const { rows } = await db.query(
+      `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments
+        WHERE id = $1 AND room_id = $2 AND status = 'committed' LIMIT 1`,
+      [c.req.param('attachmentId'), roomId]
+    );
+    const att = rows[0];
+    const notFound = () => ({ error: c.json({ error: 'Attachment not found.' }, 404) });
+    if (!att || !att.turn_id) return notFound();
+
+    const { rows: turnRows } = await db.query(`SELECT * FROM turns WHERE id = $1`, [att.turn_id]);
+    if (turnRows[0]) {
+      const turn = auth.room.getTurn(turnRows[0].id) ?? Turn.create(mapTurnRow(turnRows[0]), auth.room);
+      if (turn.seal?.hidesTurnFrom(turn, auth.ctx.viewer)) return notFound();
+    }
+    return { auth, att };
+  }
+
+  // Structured preview content for the in-house drawer/modal readers. Returns extracted text plus
+  // metadata; raw markup for HTML/SVG so the client can sandbox it. Seal-safe like the timeline.
+  app.get('/api/rooms/:roomId/attachments/:attachmentId/content', async (c) => {
+    const db = await getDb();
+    const found = await loadVisibleAttachment(c, db, c.req.param('roomId'));
+    if (found.error) return found.error;
+    return c.json(await readAttachmentPreviewContent(db, found.att));
+  });
+
+  // The file itself, by a stable authenticated link that answers with a fresh signed URL. The signed
+  // URLs the timeline carries expire after 15 minutes; this one never does, and `?download=1` is the
+  // only way to get a download disposition on R2, whose presigned URLs cannot take extra parameters.
+  app.get('/api/rooms/:roomId/attachments/:attachmentId/file', async (c) => {
+    const db = await getDb();
+    const found = await loadVisibleAttachment(c, db, c.req.param('roomId'));
+    if (found.error) return found.error;
+    const url = await mintSignedReadUrl(getOriginUrl(c.req.url), found.att, 900, {
+      download: c.req.query('download') === '1',
+    });
+    if (!url) return c.json({ error: 'Attachment not found.' }, 404);
+    return new Response(null, { status: 302, headers: { location: url, 'cache-control': 'private, no-store' } });
+  });
+
+  // Take back a file that was attached in the composer but never posted. Posted files stay.
+  app.delete('/api/rooms/:roomId/media/:attachmentId', async (c) => {
+    const db = await getDb();
+    const roomId = c.req.param('roomId');
+    const auth = await requireRoomViewer(c, db, roomId);
+    if (auth.error) return auth.error;
+    const removed = await deleteUnpostedAttachment(db, {
+      roomId,
+      attachmentId: c.req.param('attachmentId'),
+      actorId: auth.ctx.viewer.id,
+    });
+    if (!removed) return c.json({ error: 'Attachment not found.' }, 404);
+    return c.json({ ok: true });
+  });
+
+  // Local signed object storage. The r2Key travels in `?key=` (or a wildcard path for older links),
+  // never a single path segment, so a proxy that decodes %2F (Vercel __mh_path) can never 404 it.
+  // Bytes persist to attachments.inline_bytes (serverless-safe) and mirror to disk in dev.
+  const localR2Key = (c) => {
+    const fromQuery = c.req.query('key');
+    if (fromQuery) return fromQuery;
+    const wild = c.req.path.replace(/^\/api\/local-r2\/?/, '');
+    return wild ? decodeURIComponent(wild) : null;
+  };
+
+  const localR2PutHandler = async (c) => {
+    const r2Key = localR2Key(c);
+    if (!r2Key) return c.text('Missing key', 400);
     const exp = Number(c.req.query('exp') || 0);
     const expectedLen = Number(c.req.query('len') || 0);
     const expectedType = c.req.query('type') || '';
@@ -1752,22 +1835,42 @@ export function createServerApp() {
       return c.text('Content-Type mismatch against signed header', 403);
     }
 
+    // Refuse an over-long body before buffering it, when the client declared its length.
+    const declaredLen = c.req.header('content-length');
+    if (declaredLen && Number(declaredLen) !== expectedLen) {
+      return c.text('Content-Length mismatch against signed length', 403);
+    }
     const buf = Buffer.from(await c.req.arrayBuffer());
     if (buf.byteLength !== expectedLen) {
       return c.text('Content-Length mismatch against signed length', 403);
     }
 
-    const targetPath = getLocalR2Path(r2Key);
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    fs.writeFileSync(targetPath, buf);
-    return new Response(null, { status: 200 });
-  });
-
-  app.get('/api/local-r2/:r2Key', async (c) => {
     const db = await getDb();
-    const r2Key = decodeURIComponent(c.req.param('r2Key'));
+    // Persist to Postgres so serverless invocations share the bytes; mirror to disk in dev.
+    // A key whose attachment is no longer pending is refused: a replayed PUT cannot swap a posted file.
+    const stored = await storeLocalUpload(db, { r2Key, mimeType: expectedType, bytes: buf });
+    if (!stored) return c.text('Attachment is no longer accepting bytes', 409);
+    try {
+      const targetPath = getLocalR2Path(r2Key);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, buf);
+    } catch {
+      // Ephemeral/read-only filesystem on serverless is fine; inline_bytes is the store.
+    }
+    return new Response(null, { status: 200 });
+  };
+
+  // `/*` also answers links minted before the key moved into the query string.
+  app.put('/api/local-r2', localR2PutHandler);
+  app.put('/api/local-r2/*', localR2PutHandler);
+
+  const localR2GetHandler = async (c) => {
+    const db = await getDb();
+    const r2Key = localR2Key(c);
+    if (!r2Key) return c.text('Missing key', 400);
     const exp = Number(c.req.query('exp') || 0);
     const sig = c.req.query('sig') || '';
+    const wantsDownload = c.req.query('download') === '1';
 
     if (Math.floor(Date.now() / 1000) > exp) {
       return c.text('Expired signed read URL', 403);
@@ -1781,25 +1884,32 @@ export function createServerApp() {
       return c.text('SignatureDoesNotMatch', 403);
     }
 
-    const { rows } = await db.query(
-      `SELECT mime_type, status FROM attachments WHERE r2_key = $1 LIMIT 1`,
-      [r2Key]
-    );
-    if (!rows[0] || rows[0].status === 'withdrawn') {
+    const meta = await getLocalObjectMeta(db, r2Key);
+    if (!meta || meta.status === 'withdrawn') {
       return c.text('Withdrawn or not found', 404);
     }
 
-    const targetPath = getLocalR2Path(r2Key);
-    if (!fs.existsSync(targetPath)) return c.text('Not found', 404);
-    const bytes = fs.readFileSync(targetPath);
-    return new Response(bytes, {
-      status: 200,
-      headers: {
-        'content-type': rows[0].mime_type || 'application/octet-stream',
-        'cache-control': 'private, max-age=300',
-      },
-    });
-  });
+    const bytes = await readRawAttachmentBytes(r2Key, db);
+    if (!bytes) return c.text('Not found', 404);
+
+    // Decided by the stored MIME type (which the server set from its own table), never the filename:
+    // anything a browser would run or render as a document is an attachment, sandboxed and inert.
+    const mimeType = meta.mime_type || 'application/octet-stream';
+    const active = isActiveContentMime(mimeType);
+    const headers = {
+      'content-type': mimeType,
+      'cache-control': 'private, max-age=300',
+      'x-content-type-options': 'nosniff',
+    };
+    if (wantsDownload || active) {
+      headers['content-disposition'] = contentDispositionAttachment(meta.file_name);
+    }
+    if (active) headers['content-security-policy'] = "sandbox; default-src 'none'";
+    return new Response(bytes, { status: 200, headers });
+  };
+
+  app.get('/api/local-r2', localR2GetHandler);
+  app.get('/api/local-r2/*', localR2GetHandler);
 
   // 2-Occupant Room Audio/Video Call Signaling
   app.post('/api/rooms/:roomId/call/join', async (c) => {

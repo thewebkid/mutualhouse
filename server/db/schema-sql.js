@@ -514,6 +514,18 @@ ALTER TABLE read_receipts ADD COLUMN IF NOT EXISTS attachment_id TEXT;
 
 ALTER TABLE attachments ADD COLUMN IF NOT EXISTS page_count INTEGER;
 
+-- Serverless fallback byte store: when R2_* is unset, the upload lands here on commit instead of
+-- the ephemeral local disk. Never selected during hydration (ATTACHMENT_META_COLUMNS only).
+ALTER TABLE attachments ADD COLUMN IF NOT EXISTS inline_bytes BYTEA;
+
+-- Same idea for objects that are not attachments (inhabitant avatars) when R2 is unset.
+CREATE TABLE IF NOT EXISTS local_blobs (
+  r2_key TEXT PRIMARY KEY,
+  mime_type TEXT NOT NULL,
+  bytes BYTEA NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- A weave wake is an invocation like any other: it lands in house_inbox, Door 2 listen, webhooks.
 -- Guarded so a boot never re-validates the whole table once the wider check is in place.
 DO $$

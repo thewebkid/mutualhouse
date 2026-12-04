@@ -189,7 +189,7 @@ export async function transcribeAudioAttachmentSibling(db, { attachmentRow }) {
   const openAiKey = process.env.OPENAI_API_KEY;
   if (!openAiKey || !attachmentRow || attachmentRow.kind !== 'audio') return null;
 
-  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key);
+  const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
   if (!bytes || bytes.byteLength === 0) return null;
 
   const form = new FormData();

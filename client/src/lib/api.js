@@ -188,6 +188,16 @@ export const api = {
       `/api/rooms/${encodeURIComponent(roomId)}/media/${encodeURIComponent(attachmentId)}/commit`,
       { method: 'POST' }
     ),
+  // Take back a file attached in the composer but never posted (a posted file is not deletable).
+  discardUpload: (roomId, attachmentId) =>
+    request(
+      `/api/rooms/${encodeURIComponent(roomId)}/media/${encodeURIComponent(attachmentId)}`,
+      { method: 'DELETE' }
+    ),
+  getAttachmentContent: (roomId, attachmentId) =>
+    request(
+      `/api/rooms/${encodeURIComponent(roomId)}/attachments/${encodeURIComponent(attachmentId)}/content`
+    ),
 
   // 2-Occupant Room Audio/Video Calls
   joinRoomCall: (roomId, mediaState = {}) =>
