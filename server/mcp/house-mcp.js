@@ -843,28 +843,35 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                   .slice(first - 1, last)
                   .map((text, i) => `## Page ${first + i} of ${total}\n${text || '_(no text on this page)_'}`)
                   .join('\n\n');
+            const more = hasText && last < total
+              ? `\n\n_${total - last} more page${total - last === 1 ? '' : 's'}: call again with fromPage ${last + 1}._`
+              : '';
+            // textContent is repeated in structuredContent on purpose. Claude Code and ChatGPT
+            // hand the model only structuredContent when it is present, and drop content[].text.
             return {
-              content: [
-                {
-                  type: 'text',
-                  text: `${head}\n\n${body}${hasText && last < total ? `\n\n_${total - last} more page${total - last === 1 ? '' : 's'}: call again with fromPage ${last + 1}._` : ''}`,
-                },
-              ],
-              structuredContent: { ...base, totalPages: total, fromPage: first, toPage: last, hasMore: last < total, hasText },
+              content: [{ type: 'text', text: `${head}\n\n${body}${more}` }],
+              structuredContent: {
+                ...base,
+                totalPages: total,
+                fromPage: first,
+                toPage: last,
+                hasMore: last < total,
+                hasText,
+                textContent: `${body}${more}`,
+              },
             };
           }
 
           if (att.kind === 'audio') {
+            const textContent = att.transcript_text || '';
             return {
               content: [
                 {
                   type: 'text',
-                  text: att.transcript_text
-                    ? `${head}\n\n${att.transcript_text}`
-                    : `${head}\n\nThis voice note has no transcript yet.`,
+                  text: textContent ? `${head}\n\n${textContent}` : `${head}\n\nThis voice note has no transcript yet.`,
                 },
               ],
-              structuredContent: { ...base, hasTranscript: Boolean(att.transcript_text) },
+              structuredContent: { ...base, hasTranscript: Boolean(textContent), textContent },
             };
           }
 
@@ -878,6 +885,8 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
               throw new Error(`This document could not be read (${err.message}).`);
             }
             const empty = !text || !text.trim();
+            // Same split as PDFs above: the words have to live in structuredContent, or a host
+            // that forwards only that object tells the model the file has text and then withholds it.
             return {
               content: [
                 {
@@ -887,7 +896,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                     : `${head}\n\n${text}`,
                 },
               ],
-              structuredContent: { ...base, hasText: !empty },
+              structuredContent: { ...base, hasText: !empty, textContent: empty ? '' : text },
             };
           }
 

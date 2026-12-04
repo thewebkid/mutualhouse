@@ -111,6 +111,7 @@ describe('Recall and files over MCP', () => {
       expect(text).toContain('Morphogenesis begins here');
       expect(text).toContain('## Page 2 of 3\n_(no text on this page)_');
       expect(opened.structuredContent).toMatchObject({ totalPages: 3, fromPage: 1, toPage: 3, hasMore: false });
+      expect(opened.structuredContent.textContent).toContain('Morphogenesis begins here');
 
       const receipt = await db.query(`SELECT attachment_id, turn_ids FROM read_receipts WHERE id = $1`, [
         opened.structuredContent.readReceiptId,
@@ -182,6 +183,7 @@ describe('Recall and files over MCP', () => {
       await db.query(`UPDATE attachments SET transcript_text = 'The wash was dry today.' WHERE id = $1`, [attachmentId]);
       const after = await callTool(app, doc.id, doc.key, 'house_read_attachment', { attachmentId });
       expect(after.content[0].text).toContain('The wash was dry today.');
+      expect(after.structuredContent.textContent).toContain('The wash was dry today.');
     });
 
     describe('studio documents', () => {
@@ -537,6 +539,7 @@ describe('Recall and files over MCP', () => {
           const mdRead = await read(md.attachmentId);
           expect(mdRead.content[0].text).toContain('Distilled Overview');
           expect(mdRead.structuredContent.hasText).toBe(true);
+          expect(mdRead.structuredContent.textContent).toContain('The practice begins here.');
 
           const csv = await share({ fileName: 'ledger.csv', mimeType: 'text/csv', bytes: utf8('item,cost\nkiln,1200'), commandId: 'cmd-csv' });
           expect((await read(csv.attachmentId)).content[0].text).toContain('kiln,1200');
