@@ -15,13 +15,29 @@ The system SHALL upload voice recordings, images, PDFs, and Studio & Hearth docu
 - **WHEN** a human uploads `Mutual House -- A Working Brief v0.1.pdf` or `notes.md` on a deployment where `/api/*` requests are rewritten via query parameters (`__mh_path`) and Cloudflare R2 environment variables are not configured
 - **THEN** the signed `PUT` URL resolves without `404` path-encoding errors, persists the verified bytes in the database fallback store on commit, and serves the committed file via short-lived signed `GET` URLs
 
-#### Scenario: Studio document allowlist infers MIME from extension and blocks disallowed code or video files
-- **WHEN** a client requests a presigned upload for `overview.md` or `readings.csv` with an empty browser `mimeType` (or `application/octet-stream`) versus a `.mp4`, `.js`, `.json`, or `.exe` file
-- **THEN** the server normalizes `overview.md` to `text/markdown` and `readings.csv` to `text/csv` and mints the upload URL, while rejecting the video, code, or executable file with a clear validation error
+#### Scenario: Studio document allowlist lets the filename extension decide and blocks disallowed code or video files
+- **WHEN** a client requests a presigned upload for `overview.md` with an empty browser `mimeType`, for `readings.csv` reported as `application/vnd.ms-excel` (as Windows with Excel installed does), or for `sneaky.txt` claiming `text/html`, versus a `.mp4`, `.js`, `.json`, or `.exe` file (even when reported as `text/plain`)
+- **THEN** the server resolves the stored kind and MIME type from its own extension table (`text/markdown`, `text/csv`, and `text/plain` respectively) and mints the upload URL, using the browser-reported type only when the extension is absent or unknown, while rejecting the video, code, or executable file with a `400` validation error (a voice note recorded as `.webm`/`.mp4` with an `audio/*` type is still accepted)
+
+#### Scenario: Without R2 on Vercel, uploads stay under the function body limit
+- **WHEN** a client requests a presigned upload larger than 4 MB on a Vercel deployment with no Cloudflare R2 credentials
+- **THEN** the server refuses it up front with a message explaining that R2 lifts the limit, rather than letting the upload fail mid-transfer at the platform's 4.5 MB request-body limit
+
+#### Scenario: A replayed signed PUT cannot replace a posted file
+- **WHEN** a still-valid signed `PUT` URL is used again after its attachment has been committed
+- **THEN** the server answers `409` and the stored bytes are unchanged
+
+#### Scenario: Downloads and new-tab links use a stable authenticated file link
+- **WHEN** a human clicks `↓` or `↗` on an attachment card or viewer header (including long after the card first rendered)
+- **THEN** the browser requests `GET /api/rooms/:roomId/attachments/:attachmentId/file` (with `?download=1` for a download), the server verifies room and Seal visibility (answering `404` for a file sealed away from the viewer), and redirects `302` to a freshly signed URL carrying a download disposition when requested
+
+#### Scenario: A file attached but never posted can be taken back
+- **WHEN** a human removes a pending attachment chip from the composer, or folds a `.md`/`.txt` into the message text
+- **THEN** the uploader's unposted attachment and its stored bytes are deleted, while a posted attachment cannot be deleted this way
 
 #### Scenario: Direct HTML and SVG signed reads enforce safe download disposition
 - **WHEN** a browser fetches the raw signed `GET` URL for an attached `.html` or `.svg` file (or any attachment with `?download=1`)
-- **THEN** the response includes `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff` so arbitrary script markup never executes inside the House's web origin
+- **THEN** the response, decided by the attachment's stored MIME type rather than its filename, includes `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and a sandboxing `Content-Security-Policy` so arbitrary script markup never executes inside the House's web origin
 
 ## ADDED Requirements
 

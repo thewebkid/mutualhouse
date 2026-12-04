@@ -733,13 +733,33 @@ li.rail-item {
   border-radius: var(--radius-lg);
   color: var(--text);
   text-decoration: none;
-  cursor: pointer;
   transition: border-color var(--duration) var(--ease);
 
   &:hover,
-  &:focus-visible {
+  &:has(.file-card-main:focus-visible) {
     color: var(--text);
     border-color: var(--primary);
+  }
+}
+
+// The card's main area is the one real button (open / preview); the ↗ and ↓ links are its siblings,
+// so no interactive control sits inside another.
+.file-card-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  cursor: pointer;
+
+  &:focus-visible {
     outline: none;
   }
 }

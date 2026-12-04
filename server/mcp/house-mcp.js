@@ -28,7 +28,7 @@ import {
   searchHouseRecordsInDb,
   summaryNudgeFor,
 } from '../services/memory-service.js';
-import { ensureAttachmentText, ensurePdfText, isTextExtractable, readRawAttachmentBytes } from '../services/media-and-calls.js';
+import { ATTACHMENT_META_COLUMNS, ensureAttachmentText, ensurePdfText, isTextExtractable, readRawAttachmentBytes } from '../services/media-and-calls.js';
 import { Turn } from '../../shared/models/turn.js';
 import { randomId } from '../services/crypto.js';
 import {
@@ -720,7 +720,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
         {
           title: 'Search what the house has said',
           description:
-            'Find earlier conversation: episode summaries, turns, and the text of voice notes and PDFs. Use it when someone asks you to remember something from before. Search by words (query), by time (from / to), or both: for "what was said Sept 4 around 6pm?" leave query out and give from and to, such as from 2026-09-04T17:30:00-07:00 and to 2026-09-04T18:30:00-07:00, and you get that window oldest first. Every turn is stamped in UTC. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
+            'Find earlier conversation: episode summaries, turns, and the text of voice notes, PDFs, and documents (Markdown, text, CSV, HTML, Word, Excel, PowerPoint). Use it when someone asks you to remember something from before. Search by words (query), by time (from / to), or both: for "what was said Sept 4 around 6pm?" leave query out and give from and to, such as from 2026-09-04T17:30:00-07:00 and to 2026-09-04T18:30:00-07:00, and you get that window oldest first. Every turn is stamped in UTC. Every hit names its room and turn numbers; read the exact stretch with house_read (fromSeq and toSeq), or open a file with house_read_attachment. Only rooms you may read are searched, and a sealed reading stays hidden until it is unveiled.',
           inputSchema: {
             query: z
               .string()
@@ -783,7 +783,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
           // Not found, not readable, and sealed away all look the same, so a file cannot be probed for
           const missing = () => new Error('Attachment not found.');
           const { rows } = await db.query(
-            `SELECT * FROM attachments WHERE id = $1 AND house_id = $2 AND status = 'committed' LIMIT 1`,
+            `SELECT ${ATTACHMENT_META_COLUMNS} FROM attachments WHERE id = $1 AND house_id = $2 AND status = 'committed' LIMIT 1`,
             [attachmentId, fullHouse.id]
           );
           const att = rows[0];
@@ -815,7 +815,7 @@ export async function handleInhabitantMcpRequest(request, db, { originUrl, inhab
                 structuredContent: { ...base, tooLarge: true },
               };
             }
-            const bytes = await readRawAttachmentBytes(att.r2_key);
+            const bytes = await readRawAttachmentBytes(att.r2_key, db);
             if (!bytes) throw missing();
             return {
               content: [

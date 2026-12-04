@@ -1,6 +1,7 @@
 <script setup>
-import { computed, onBeforeUnmount, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { globalState } from '../lib/state.js';
+import { attachmentFileUrl } from '../lib/attachment-links.js';
 import AppIcon from './AppIcon.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
 
@@ -10,6 +11,7 @@ const props = defineProps({
 });
 
 const ui = globalState.ui;
+const dialog = ref(null);
 
 // The attachment open in the modal, resolved live from the room's turns.
 const att = computed(() => {
@@ -25,29 +27,83 @@ function close() {
   ui.modalAttachmentId = null;
 }
 
-function downloadUrl(a) {
-  if (!a?.signedUrl) return null;
-  const sep = a.signedUrl.includes('?') ? '&' : '?';
-  return `${a.signedUrl}${sep}download=1`;
+function fileHref(a, opts) {
+  return attachmentFileUrl(props.room.id, a.id, opts);
 }
 
+// Escape closes this and nothing else. Captured on the window so it wins over the call theater's
+// own Escape (which minimizes the call) when the modal is open above it.
 function onKeydown(ev) {
-  if (ev.key === 'Escape') close();
+  if (ev.key !== 'Escape') return;
+  ev.stopImmediatePropagation();
+  ev.preventDefault();
+  close();
 }
 
-watch(att, (a) => {
-  if (a) window.addEventListener('keydown', onKeydown);
-  else window.removeEventListener('keydown', onKeydown);
-});
+const FOCUSABLE = 'a[href], button:not([disabled]), iframe, [tabindex]:not([tabindex="-1"])';
 
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
+// Keep Tab inside the dialog while it is open.
+function trapTab(ev) {
+  const items = [...(dialog.value?.querySelectorAll(FOCUSABLE) ?? [])];
+  if (!items.length) {
+    ev.preventDefault();
+    return;
+  }
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (ev.shiftKey && (document.activeElement === first || document.activeElement === dialog.value)) {
+    ev.preventDefault();
+    last.focus();
+  } else if (!ev.shiftKey && document.activeElement === last) {
+    ev.preventDefault();
+    first.focus();
+  }
+}
+
+let returnFocusTo = null;
+let previousOverflow = '';
+
+function onOpen() {
+  returnFocusTo = document.activeElement;
+  previousOverflow = document.body.style.overflow;
+  document.body.style.overflow = 'hidden';
+  window.addEventListener('keydown', onKeydown, true);
+  nextTick(() => dialog.value?.focus());
+}
+
+function onClose() {
+  window.removeEventListener('keydown', onKeydown, true);
+  document.body.style.overflow = previousOverflow;
+  if (returnFocusTo && document.contains(returnFocusTo)) returnFocusTo.focus?.();
+  returnFocusTo = null;
+}
+
+watch(
+  () => Boolean(att.value),
+  (open, wasOpen) => {
+    if (open && !wasOpen) onOpen();
+    else if (!open && wasOpen) onClose();
+  }
+);
+
+onBeforeUnmount(() => {
+  if (att.value) onClose();
+});
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="fade">
       <div v-if="att" class="att-modal-scrim" @click.self="close">
-        <div class="att-modal" role="dialog" aria-modal="true" :aria-label="att.fileName">
+        <div
+          ref="dialog"
+          class="att-modal"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="att.fileName"
+          tabindex="-1"
+          @keydown.tab="trapTab"
+        >
           <header class="att-modal-head">
             <div class="att-modal-title">
               <span class="file-glyph file-glyph--sm">{{ att.badgeLabel || 'FILE' }}</span>
@@ -59,7 +115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
             <div class="att-modal-actions">
               <a
                 v-if="att.canOpenInNewTab"
-                :href="att.signedUrl"
+                :href="fileHref(att)"
                 target="_blank"
                 rel="noopener"
                 class="icon-btn"
@@ -69,8 +125,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
                 <AppIcon name="external" />
               </a>
               <a
-                v-if="downloadUrl(att)"
-                :href="downloadUrl(att)"
+                :href="fileHref(att, { download: true })"
                 :download="att.fileName"
                 class="icon-btn"
                 title="Download"
@@ -96,7 +151,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
 .att-modal-scrim {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  // Above the call theater (110): this modal also opens from the call's chat drawer.
+  z-index: 120;
   display: grid;
   place-items: center;
   padding: var(--space-4);
@@ -113,6 +169,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown));
   border-radius: var(--radius-xl);
   box-shadow: 0 24px 64px var(--shadow-lg);
   overflow: hidden;
+
+  &:focus {
+    outline: none;
+  }
 }
 
 .att-modal-head {

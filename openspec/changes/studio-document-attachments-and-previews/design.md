@@ -78,4 +78,14 @@ Mutual House's attachment pipeline (`server/services/media-and-calls.js`, `share
 ## Risks / Trade-offs
 
 - **[Large CSV or Markdown files in browser preview]** → Cap `/content` text payloads and `transcript_text` extraction to 256 KB (and CSV preview tables to the first 500 rows) with a clear notice and a one-click `Download full file` button.
-- **[Postgres `inline_bytes` size when R2 is unconfigured]** → `MAX_MEDIA_BYTES` (25 MB) already bounds uploads, and `inline_bytes` is only written when `isR2Configured()` is `false` and never selected during `hydrateHouseForViewer`.
+- **[Postgres `inline_bytes` size when R2 is unconfigured]** → `MAX_MEDIA_BYTES` (25 MB) already bounds uploads, and `inline_bytes` is only written when `isR2Configured()` is `false` and never selected during `hydrateHouseForViewer`. On Vercel the `PUT` passes through a Function whose request body is capped at 4.5 MB, so without R2 uploads are refused above 4 MB (see amendments).
+
+## Amendments after review
+
+Review of the first implementation changed these decisions (details in `tasks.md` §7 and `.arch-docs/media-and-calls.md`):
+
+- **Extension beats MIME (Decision 2).** The first cut honoured a browser-reported MIME ahead of the extension. That misfiled a Windows `.csv` (`application/vnd.ms-excel`) as an Excel file and let a client store `text/html` under a `.txt` name. The extension now decides whenever the House knows it; MIME is only a fallback, and an extension denylist (not a MIME check) is what rejects code and video.
+- **Disposition from the stored MIME (Decision 3).** "Force attachment for `.html`/`.svg`" is decided from `mime_type`, not the filename, plus a sandboxing CSP on the response.
+- **A stable `/file` link (new).** `&download=1` cannot be appended to an R2 presigned URL, and stored signed URLs expire in 15 minutes. All open/download links go through `GET .../attachments/:id/file[?download=1]`, which re-checks visibility and redirects to a fresh signed URL.
+- **No `SELECT *` on `attachments` (Decision 1).** Every reader selects `ATTACHMENT_META_COLUMNS`; every byte reader takes `db`. Avatars use `local_blobs`.
+- **Unposted uploads are deletable (new).** Uploading on pick means a removed chip would otherwise orphan up to 25 MB.

@@ -1,8 +1,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { resolveMentionedInhabitantIds } from '@shared/lib/mentions.js';
-import { resolveStudioAttachmentType, STUDIO_ATTACHMENT_ACCEPT } from '@shared/models/turn.js';
-import { globalState, showError } from '../lib/state.js';
+import {
+  canInsertKindIntoTurn,
+  resolveStudioAttachmentType,
+  STUDIO_ATTACHMENT_ACCEPT,
+} from '@shared/models/turn.js';
+import { api } from '../lib/api.js';
+import { getActiveRoom, globalState, showError } from '../lib/state.js';
 import { postRoomTurn, uploadRoomFile } from '../lib/mut/house-orchestration.js';
 import {
   cancelVoiceRecording,
@@ -266,18 +271,25 @@ async function uploadFiles(files) {
   if (!list.length) return;
   // Resolve against the shared studio allowlist (extension fallback for empty/generic MIME).
   const accepted = [];
+  const rejected = [];
   for (const f of list) {
     if (resolveStudioAttachmentType({ fileName: f.name, mimeType: f.type || '' })) accepted.push(f);
+    else rejected.push(f.name || 'a file');
   }
-  if (!accepted.length) {
-    showError('That file type is not attachable here. Studio documents, PDFs, images and audio are.');
-    return;
+  if (rejected.length) {
+    // Name what was left out, whether or not anything else could be attached.
+    showError(
+      `${rejected.join(', ')} can't be attached here. Documents, spreadsheets, PDFs, images and audio can; code, data configs, video and programs can't.`
+    );
   }
+  if (!accepted.length) return;
   uploading.value = true;
   try {
     for (const file of accepted) {
+      // Remember the room the file went to: that is where an unposted file is taken back from.
+      const roomId = getActiveRoom()?.id ?? props.room.id;
       const att = await uploadRoomFile(file);
-      pendingFiles.set(att.id, file);
+      pendingFiles.set(att.id, { file, roomId });
       pending.value.push(att);
     }
   } catch (err) {
@@ -293,23 +305,32 @@ async function onFiles(ev) {
   await uploadFiles(files);
 }
 
-// Only markdown and plain text can flow into the composer as words.
 function canInsertIntoTurn(att) {
-  return ['markdown', 'text'].includes(att?.kind);
+  return canInsertKindIntoTurn(att?.kind);
 }
 
 // Fold a .md/.txt attachment's words into the editor and drop it from the pending strip.
 async function insertIntoMessage(attachmentId) {
-  const file = pendingFiles.get(attachmentId);
-  if (!file) return;
-  const text = await file.text();
+  const entry = pendingFiles.get(attachmentId);
+  if (!entry) return;
+  let text;
+  try {
+    text = await entry.file.text();
+  } catch (err) {
+    showError(err.message || 'That file could not be read.');
+    return;
+  }
   editor.value?.insertMarkdown(text);
   removePending(attachmentId);
 }
 
+// Drop a chip. The file was already uploaded, so take it back too: an unposted upload would otherwise
+// sit in storage (and, without R2, in the database) forever. Best effort; the chip goes either way.
 function removePending(id) {
+  const entry = pendingFiles.get(id);
   pendingFiles.delete(id);
   pending.value = pending.value.filter((a) => a.id !== id);
+  if (entry?.roomId) api.discardUpload(entry.roomId, id).catch(() => {});
 }
 
 function excerpt(text = '') {

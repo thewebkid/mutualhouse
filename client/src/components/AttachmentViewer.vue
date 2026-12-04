@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { api } from '../lib/api.js';
+import { attachmentFileUrl } from '../lib/attachment-links.js';
 import { renderMarkdown } from '../lib/markdown.js';
 
 const props = defineProps({
@@ -11,11 +12,15 @@ const props = defineProps({
   density: { type: String, default: 'full' },
 });
 
+const CSV_PREVIEW_ROWS = 500;
+
 const content = ref(null);
-const loading = ref(true);
+const loading = ref(false);
 const loadError = ref(null);
 // HTML documents can be read rendered (sandboxed) or as source/text.
 const htmlMode = ref('rendered');
+// A PDF the browser's viewer cannot show (some phones show page one only) can be read as text.
+const pdfAsText = ref(false);
 
 const att = computed(() => props.attachment);
 const kind = computed(() => att.value?.kind ?? 'file');
@@ -25,50 +30,108 @@ const isCsv = computed(() => kind.value === 'csv');
 const isPdf = computed(() => kind.value === 'pdf');
 const isImage = computed(() => kind.value === 'image');
 
-// Markdown renders through the House's pipeline; plain text shows as-is in a pre.
+// A fresh signed URL on every open: the one the attachment carries expires after 15 minutes.
+const fileUrl = computed(() => attachmentFileUrl(props.room.id, att.value.id));
+const downloadUrl = computed(() => attachmentFileUrl(props.room.id, att.value.id, { download: true }));
+
+// Markdown renders through the House's pipeline (marked + DOMPurify); plain text shows as-is in a pre.
 const renderedProse = computed(() => {
   if (!content.value?.textContent) return '';
   if (kind.value === 'markdown') return renderMarkdown(content.value.textContent, { mentions: props.house?.inhabitants });
   return '';
 });
 
-// A CSV/TSV text body becomes a scrollable table grid (first 500 rows).
-const csvTable = computed(() => {
-  if (!isCsv.value || !content.value?.textContent) return null;
-  const text = content.value.textContent;
-  const isTsv = (att.value?.mimeType || '').includes('tab-separated') || (att.value?.fileName || '').endsWith('.tsv');
-  const delim = isTsv ? '\t' : ',';
-  const rows = text.split(/\r?\n/).slice(0, 500).map((line) => parseCsvLine(line, delim));
-  return { header: rows[0] ?? [], rows: rows.slice(1), total: text.split(/\r?\n/).length };
-});
+// ---------------------------------------------------------------------------
+// CSV / TSV: RFC 4180 parsing (quoted fields, doubled quotes, newlines inside quotes), BOM stripped
+// ---------------------------------------------------------------------------
 
-function parseCsvLine(line, delim) {
-  const out = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-      else if (ch === '"') inQuotes = false;
-      else cur += ch;
-    } else if (ch === '"') inQuotes = true;
-    else if (ch === delim) { out.push(cur); cur = ''; }
-    else cur += ch;
+// The server marks a cut-off file with this line; it is a notice, not a row.
+const TRUNCATION_MARK = /\n\n…\(truncated\)$/;
+
+function parseDelimited(text, delimiter, maxRows) {
+  const rows = [];
+  let row = [];
+  let cell = '';
+  let quoted = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i += 2;
+          continue;
+        }
+        quoted = false;
+      } else {
+        cell += ch;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"' && cell === '') {
+      quoted = true;
+    } else if (ch === delimiter) {
+      row.push(cell);
+      cell = '';
+    } else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cell);
+      cell = '';
+      rows.push(row);
+      row = [];
+      if (rows.length > maxRows) return { rows, more: true };
+    } else {
+      cell += ch;
+    }
+    i += 1;
   }
-  out.push(cur);
-  return out;
+  if (cell !== '' || row.length) {
+    row.push(cell);
+    rows.push(row);
+  }
+  return { rows, more: false };
 }
 
-async function load() {
+const csvTable = computed(() => {
+  if (!isCsv.value || content.value?.textContent == null) return null;
+  const text = content.value.textContent.replace(/^\uFEFF/, '').replace(TRUNCATION_MARK, '');
+  const isTsv = (att.value?.mimeType || '').includes('tab-separated') || /\.tsv$/i.test(att.value?.fileName || '');
+  // The header plus the first CSV_PREVIEW_ROWS data rows.
+  const { rows, more } = parseDelimited(text, isTsv ? '\t' : ',', CSV_PREVIEW_ROWS);
+  const nonEmpty = rows.filter((r) => !(r.length === 1 && r[0] === ''));
+  return { header: nonEmpty[0] ?? [], rows: nonEmpty.slice(1, CSV_PREVIEW_ROWS + 1), more };
+});
+
+// ---------------------------------------------------------------------------
+// HTML: sandboxed, and inert even for what a sandbox allows (no network, no external resources)
+// ---------------------------------------------------------------------------
+
+const HTML_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+const POLICY_META = `<meta http-equiv="Content-Security-Policy" content="${HTML_POLICY}">`;
+
+// `sandbox=""` stops script, but a sandboxed page can still fetch images and styles: that would let a
+// document phone home when someone merely reads it. The policy goes after <head> / the doctype so it
+// does not push the document into quirks mode.
+function withPolicy(html) {
+  const head = /<head[^>]*>/i.exec(html);
+  if (head) return html.slice(0, head.index + head[0].length) + POLICY_META + html.slice(head.index + head[0].length);
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
+  if (doctype) return doctype[0] + POLICY_META + html.slice(doctype[0].length);
+  return POLICY_META + html;
+}
+
+const htmlSrcdoc = computed(() => withPolicy(content.value?.textContent || ''));
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+
+async function loadContent() {
+  if (content.value || loading.value) return;
   loading.value = true;
   loadError.value = null;
-  content.value = null;
-  // Images and PDFs don't need the text endpoint; they render from the signed URL.
-  if (isImage.value || isPdf.value) {
-    loading.value = false;
-    return;
-  }
   try {
     content.value = await api.getAttachmentContent(props.room.id, att.value.id);
   } catch (err) {
@@ -78,7 +141,22 @@ async function load() {
   }
 }
 
-watch(() => att.value?.id, load, { immediate: true });
+function reset() {
+  content.value = null;
+  loadError.value = null;
+  loading.value = false;
+  htmlMode.value = 'rendered';
+  pdfAsText.value = false;
+  // Images and PDFs render from the file link and need no text until a PDF is read as text.
+  if (!isImage.value && !isPdf.value) loadContent();
+}
+
+function readPdfAsText() {
+  pdfAsText.value = true;
+  loadContent();
+}
+
+watch(() => att.value?.id, reset, { immediate: true });
 </script>
 
 <template>
@@ -92,14 +170,28 @@ watch(() => att.value?.id, load, { immediate: true });
     </div>
 
     <template v-else>
-      <!-- Raster + SVG images -->
+      <!-- Raster + SVG images (an <img> never runs an SVG's script) -->
       <div v-if="isImage" class="att-viewer-image">
-        <img :src="att.signedUrl" :alt="att.alt || att.fileName" loading="lazy" />
+        <img :src="fileUrl" :alt="att.alt || att.fileName" loading="lazy" />
       </div>
 
-      <!-- PDF: the browser's own viewer inside a frame -->
+      <!-- PDF: the browser's own viewer inside a frame, with the extracted text as a fallback -->
       <div v-else-if="isPdf" class="att-viewer-pdf">
-        <iframe :src="att.signedUrl" :title="att.fileName" class="att-viewer-frame"></iframe>
+        <template v-if="!pdfAsText">
+          <iframe :src="fileUrl" :title="att.fileName" class="att-viewer-frame"></iframe>
+          <p class="meta att-viewer-note">
+            Not showing?
+            <button type="button" class="link-btn" @click="readPdfAsText">Read the extracted text</button>
+            or <a :href="downloadUrl" :download="att.fileName">download the file</a>.
+          </p>
+        </template>
+        <template v-else>
+          <pre v-if="content?.textContent" class="att-viewer-source">{{ content.textContent }}</pre>
+          <p v-else class="meta att-viewer-note">This PDF has no selectable text (it may be a scan).</p>
+          <p v-if="content?.truncated" class="meta att-viewer-note">
+            Showing the start of the text. <a :href="downloadUrl" :download="att.fileName">Download the full file</a>.
+          </p>
+        </template>
       </div>
 
       <!-- CSV / TSV tables -->
@@ -116,7 +208,10 @@ watch(() => att.value?.id, load, { immediate: true });
             </tbody>
           </table>
         </div>
-        <p v-if="csvTable.total > 500" class="meta att-viewer-note">Showing first 500 of {{ csvTable.total }} rows.</p>
+        <p v-if="csvTable.more || content?.truncated" class="meta att-viewer-note">
+          Showing the first {{ csvTable.rows.length }} rows.
+          <a :href="downloadUrl" :download="att.fileName">Download the full file</a>.
+        </p>
       </div>
 
       <!-- HTML: sandboxed render or source -->
@@ -138,17 +233,25 @@ watch(() => att.value?.id, load, { immediate: true });
         <iframe
           v-if="htmlMode === 'rendered'"
           sandbox=""
-          :srcdoc="content?.textContent || ''"
+          referrerpolicy="no-referrer"
+          csp="default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+          :srcdoc="htmlSrcdoc"
           :title="att.fileName"
           class="att-viewer-frame"
         ></iframe>
         <pre v-else class="att-viewer-source">{{ content?.textContent }}</pre>
+        <p v-if="content?.truncated" class="meta att-viewer-note">
+          Showing the start of the file. <a :href="downloadUrl" :download="att.fileName">Download the full file</a>.
+        </p>
       </div>
 
       <!-- Markdown / plain text prose -->
       <div v-else-if="isProse" class="att-viewer-prose">
         <div v-if="kind === 'markdown'" class="prose" v-html="renderedProse"></div>
         <pre v-else class="att-viewer-source">{{ content?.textContent }}</pre>
+        <p v-if="content?.truncated" class="meta att-viewer-note">
+          Showing the start of the file. <a :href="downloadUrl" :download="att.fileName">Download the full file</a>.
+        </p>
       </div>
 
       <!-- Anything else: nothing to preview inline -->
@@ -235,6 +338,16 @@ watch(() => att.value?.id, load, { immediate: true });
 
 .att-viewer-note {
   margin-top: var(--space-2);
+}
+
+.link-btn {
+  padding: 0;
+  font: inherit;
+  color: var(--primary);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
 }
 
 .att-viewer-html-bar {

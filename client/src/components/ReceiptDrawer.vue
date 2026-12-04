@@ -7,6 +7,7 @@ import { importRoomPacket, issueRoomPacket } from '../lib/mut/house-orchestratio
 import AppIcon from './AppIcon.vue';
 import CopyButton from './CopyButton.vue';
 import AttachmentViewer from './AttachmentViewer.vue';
+import { attachmentFileUrl } from '../lib/attachment-links.js';
 import { DOOR_LABELS } from './AiInhabitantCard.vue';
 
 const props = defineProps({
@@ -179,9 +180,7 @@ function expandReader() {
 }
 
 function downloadUrl(a) {
-  if (!a?.signedUrl) return null;
-  const sep = a.signedUrl.includes('?') ? '&' : '?';
-  return `${a.signedUrl}${sep}download=1`;
+  return a?.id && props.room ? attachmentFileUrl(props.room.id, a.id, { download: true }) : null;
 }
 </script>
 

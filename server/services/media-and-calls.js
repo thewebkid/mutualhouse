@@ -1,13 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { resolveStudioAttachmentType } from '../../shared/models/turn.js';
+import { isActiveContentMime, resolveStudioAttachmentType } from '../../shared/models/turn.js';
 import { MAX_CALL_PARTICIPANTS } from '../../shared/models/call-session.js';
 import { hmacSha256Hex, randomId } from './crypto.js';
 import { emitRoomWake } from './wake-bus.js';
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB cap in Phase 1a
+// Without R2 the browser PUTs through a Vercel Function, whose request body is capped at 4.5 MB.
+// Refuse earlier than that, with a message that says why, instead of failing mid-upload.
+const MAX_FUNCTION_BODY_BYTES = 4 * 1024 * 1024;
 const CALL_TTL_MS = 20_000; // 20s heartbeat staleness TTL
 
 // Attachment metadata without `inline_bytes`: every hydration/read query uses this so a
@@ -20,7 +29,7 @@ export const ATTACHMENT_META_COLUMNS = [
 
 let _s3Client = null;
 
-function isR2Configured() {
+export function isR2Configured() {
   return Boolean(
     process.env.R2_ACCOUNT_ID &&
       process.env.R2_ACCESS_KEY_ID &&
@@ -87,6 +96,11 @@ export async function presignRoomMediaUpload(
   }
   if (size > MAX_MEDIA_BYTES) {
     throw new Error(`Attachment exceeds the 25 MB limit (${size} bytes).`);
+  }
+  if (!isR2Configured() && process.env.VERCEL && size > MAX_FUNCTION_BODY_BYTES) {
+    throw new Error(
+      'This house has no object storage (Cloudflare R2) configured, so uploads here are limited to 4 MB. Add the R2_* settings to lift the limit.'
+    );
   }
   const cleanMime = String(mimeType || '').trim().toLowerCase();
   // Validate against the shared studio allowlist (extension fallback covers empty/generic MIME).
@@ -168,14 +182,24 @@ export async function presignInhabitantAvatar(originUrl, { houseId, inhabitantId
   return { r2Key, uploadUrl, expiresIn: 300 };
 }
 
+/** `attachment; filename="..."` (ASCII fallback) plus `filename*` for the real name; no header injection. */
+export function contentDispositionAttachment(fileName) {
+  const name = String(fileName || 'attachment').replace(/[\r\n]/g, '');
+  const ascii = name.replace(/["\\]/g, '').replace(/[^\x20-\x7e]/g, '_');
+  const star = encodeURIComponent(name).replace(/['()*]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${star}`;
+}
+
 export async function mintSignedReadUrl(originUrl, attachmentRow, ttlSec = 900, { download = false } = {}) {
   if (!attachmentRow || attachmentRow.status === 'withdrawn') return null;
   if (isR2Configured()) {
+    // Markup that could run if opened inline is always an attachment, like the local route does.
+    const asAttachment = download || isActiveContentMime(attachmentRow.mime_type);
     const cmd = new GetObjectCommand({
       Bucket: process.env.R2_BUCKET_NAME,
       Key: attachmentRow.r2_key,
-      ...(download && attachmentRow.file_name
-        ? { ResponseContentDisposition: `attachment; filename="${attachmentRow.file_name.replace(/"/g, '')}"` }
+      ...(asAttachment
+        ? { ResponseContentDisposition: contentDispositionAttachment(attachmentRow.file_name) }
         : {}),
     });
     return getSignedUrl(getR2Client(), cmd, { expiresIn: ttlSec });
@@ -249,14 +273,73 @@ export async function readRawAttachmentBytes(r2Key, db = null) {
     const bytes = await res.Body.transformToByteArray();
     return Uint8Array.from(bytes);
   }
-  // Non-R2: bytes live in attachments.inline_bytes (serverless-safe). Disk mirror is a dev nicety.
+  // Non-R2: bytes live in the database (serverless-safe). The disk mirror is a dev nicety.
+  // Every caller passes `db`; without it only the disk mirror can answer.
   if (db) {
     const { rows } = await db.query(`SELECT inline_bytes FROM attachments WHERE r2_key = $1 LIMIT 1`, [r2Key]);
     if (rows[0]?.inline_bytes) return new Uint8Array(rows[0].inline_bytes);
+    const { rows: blobs } = await db.query(`SELECT bytes FROM local_blobs WHERE r2_key = $1 LIMIT 1`, [r2Key]);
+    if (blobs[0]?.bytes) return new Uint8Array(blobs[0].bytes);
   }
   const filePath = getLocalR2Path(r2Key);
   if (!fs.existsSync(filePath)) return null;
   return new Uint8Array(fs.readFileSync(filePath));
+}
+
+/**
+ * Persist the bytes of a verified local (non-R2) PUT. An attachment key lands on its `pending` row
+ * (`attachments.inline_bytes`); any other key, in practice an avatar, lands in `local_blobs`.
+ * Returns 'attachment' | 'blob', or null when the key names an attachment that is no longer pending
+ * (a replayed PUT must not overwrite a committed file).
+ */
+export async function storeLocalUpload(db, { r2Key, mimeType, bytes }) {
+  const { rows: existing } = await db.query(`SELECT status FROM attachments WHERE r2_key = $1 LIMIT 1`, [r2Key]);
+  if (existing[0]) {
+    if (existing[0].status !== 'pending') return null;
+    await db.query(`UPDATE attachments SET inline_bytes = $1 WHERE r2_key = $2`, [bytes, r2Key]);
+    return 'attachment';
+  }
+  await db.query(
+    `INSERT INTO local_blobs (r2_key, mime_type, bytes) VALUES ($1, $2, $3)
+     ON CONFLICT (r2_key) DO UPDATE SET mime_type = EXCLUDED.mime_type, bytes = EXCLUDED.bytes, created_at = now()`,
+    [r2Key, mimeType, bytes]
+  );
+  return 'blob';
+}
+
+/** What a signed local read needs to know about a key: the attachment row, or the avatar blob. */
+export async function getLocalObjectMeta(db, r2Key) {
+  const { rows } = await db.query(`SELECT mime_type, file_name, status FROM attachments WHERE r2_key = $1 LIMIT 1`, [r2Key]);
+  if (rows[0]) return rows[0];
+  const { rows: blobs } = await db.query(`SELECT mime_type FROM local_blobs WHERE r2_key = $1 LIMIT 1`, [r2Key]);
+  return blobs[0] ? { mime_type: blobs[0].mime_type, file_name: null, status: 'committed' } : null;
+}
+
+/**
+ * Delete a file its uploader attached to the composer but never posted (the chip was removed, or its
+ * words were folded into the message). Posted attachments are never deleted here. Returns false when
+ * there is nothing the actor may delete.
+ */
+export async function deleteUnpostedAttachment(db, { roomId, attachmentId, actorId }) {
+  const { rows } = await db.query(
+    `DELETE FROM attachments
+      WHERE id = $1 AND room_id = $2 AND turn_id IS NULL AND uploaded_by_inhabitant_id = $3
+      RETURNING r2_key`,
+    [attachmentId, roomId, actorId]
+  );
+  if (!rows[0]) return false;
+  const r2Key = rows[0].r2_key;
+  try {
+    if (isR2Configured()) {
+      await getR2Client().send(new DeleteObjectCommand({ Bucket: process.env.R2_BUCKET_NAME, Key: r2Key }));
+    } else {
+      const filePath = getLocalR2Path(r2Key);
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    }
+  } catch {
+    // The row is gone, so nothing can reach the object; a failed object delete is only storage.
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -303,62 +386,129 @@ export async function ensurePdfText(db, attachmentRow) {
 // =============================================================================
 
 const TEXT_CACHE_CAP = 256 * 1024; // 256 KB of cached text per attachment
-const TEXT_EXTRACT_KINDS = new Set(['markdown', 'text', 'csv', 'html', 'image']);
+export const TEXT_TRUNCATED_MARK = '\n\n…(truncated)';
+const TEXT_EXTRACT_KINDS = new Set(['markdown', 'text', 'csv', 'html']);
+
+// A zip part can claim to be any size. Only the parts we read are inflated, and none above this.
+const MAX_ZIP_PART_BYTES = 32 * 1024 * 1024;
+const MAX_ZIP_PARTS = 400;
+
+const MIME_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const MIME_PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+const MIME_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+const slideNumber = (name) => Number(/slide(\d+)\.xml$/.exec(name)?.[1] ?? 0);
 
 // OpenXML containers we can read with the already-installed fflate (no new deps).
+// xlsx reads the shared-strings table only: the words in a workbook, not its numbers or sheet names.
 const OPENXML_KINDS = {
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
-    parts: (name) => name === 'word/document.xml',
-  },
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
+  [MIME_DOCX]: { parts: (name) => name === 'word/document.xml' },
+  [MIME_PPTX]: {
     parts: (name) => /^ppt\/slides\/slide\d+\.xml$/.test(name),
+    order: (a, b) => slideNumber(a) - slideNumber(b),
+    label: (name) => `## Slide ${slideNumber(name)}\n`,
   },
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
-    parts: (name) => name === 'xl/sharedStrings.xml',
-  },
+  [MIME_XLSX]: { parts: (name) => name === 'xl/sharedStrings.xml' },
 };
 
-function decodeUtf8(bytes) {
-  return Buffer.from(bytes).toString('utf8');
+/**
+ * Decode uploaded text without trusting that it is UTF-8: honours a UTF-8 or UTF-16 byte-order mark,
+ * recognises BOM-less UTF-16LE (Excel's "Unicode Text"), and strips NUL characters, which Postgres
+ * TEXT refuses outright.
+ */
+export function decodeText(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let encoding = 'utf-8';
+  let start = 0;
+  if (u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) {
+    start = 3;
+  } else if (u8[0] === 0xff && u8[1] === 0xfe) {
+    encoding = 'utf-16le';
+    start = 2;
+  } else if (u8[0] === 0xfe && u8[1] === 0xff) {
+    encoding = 'utf-16be';
+    start = 2;
+  } else if (u8.length >= 4 && u8[0] !== 0 && u8[1] === 0 && u8[2] !== 0 && u8[3] === 0) {
+    encoding = 'utf-16le';
+  }
+  return new TextDecoder(encoding).decode(u8.subarray(start)).replace(/\u0000/g, '');
 }
 
-function stripHtmlToText(html) {
-  return String(html)
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n+/g, '\n\n')
+const NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+/** One pass, so `&amp;lt;` is `&lt;` and not `<`. */
+function decodeEntities(text) {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
+    if (entity[0] === '#') {
+      const code = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : parseInt(entity.slice(1), 10);
+      try {
+        return String.fromCodePoint(code);
+      } catch {
+        return '';
+      }
+    }
+    return NAMED_ENTITIES[entity.toLowerCase()] ?? match;
+  });
+}
+
+function tidyText(text) {
+  return text
+    .replace(/\u0000/g, '')
+    .replace(/ {2,}/g, ' ')
+    .replace(/[ \t]*\n[ \t]*/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
+export function stripHtmlToText(html) {
+  const text = String(html)
+    .replace(/<(script|style|noscript|template)\b[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/(?:p|div|h[1-6]|li|tr|section|article|blockquote|pre|table|ul|ol)>|<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  return tidyText(decodeEntities(text));
+}
+
+/** Text of a WordprocessingML / DrawingML / shared-strings part: runs join, paragraphs break. */
 function xmlText(xml) {
-  return String(xml)
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n+/g, '\n\n')
-    .trim();
+  const text = String(xml)
+    .replace(/<w:tabs>[\s\S]*?<\/w:tabs>/g, '')
+    .replace(/<w:(?:delText|instrText)\b[\s\S]*?<\/w:(?:delText|instrText)>/g, '')
+    .replace(/<\/(?:w:p|a:p|w:tr|si)>/g, '\n')
+    .replace(/<\/w:tc>/g, '\t')
+    .replace(/<(?:w:br|w:cr|a:br)\b[^>]*\/>/g, '\n')
+    .replace(/<w:tab\b[^>]*\/>/g, '\t')
+    .replace(/<[^>]+>/g, '');
+  return tidyText(decodeEntities(text));
 }
 
 function extractOpenXmlText(bytes, mimeType, fflate) {
   const cfg = OPENXML_KINDS[mimeType];
   if (!cfg) return null;
-  const files = fflate.unzipSync(new Uint8Array(bytes));
+  const files = fflate.unzipSync(new Uint8Array(bytes), {
+    filter: (file) => cfg.parts(file.name) && file.originalSize <= MAX_ZIP_PART_BYTES,
+  });
+  let names = Object.keys(files);
+  if (cfg.order) names = names.sort(cfg.order);
   const chunks = [];
-  for (const [name, data] of Object.entries(files)) {
-    if (cfg.parts(name)) chunks.push(xmlText(decodeUtf8(data)));
+  let total = 0;
+  for (const name of names.slice(0, MAX_ZIP_PARTS)) {
+    const text = xmlText(decodeText(files[name]));
+    if (!text) continue;
+    chunks.push(`${cfg.label ? cfg.label(name) : ''}${text}`);
+    total += text.length;
+    if (total > TEXT_CACHE_CAP) break;
   }
-  return chunks.filter(Boolean).join('\n\n');
+  return chunks.join('\n\n');
+}
+
+/** Cap to the cache size without cutting a surrogate pair in half. */
+function capText(text) {
+  if (text.length <= TEXT_CACHE_CAP) return text;
+  let end = TEXT_CACHE_CAP;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${text.slice(0, end)}${TEXT_TRUNCATED_MARK}`;
 }
 
 /**
@@ -374,18 +524,22 @@ export function isTextExtractable(attachmentRow) {
 
 /**
  * Extract and cache an attachment's readable text in `transcript_text` (bounded to 256 KB).
- * Idempotent: a non-null transcript_text returns as-is. Returns { text, pageCount } or null
- * when the kind is not extractable. PDFs delegate to ensurePdfText for page structure.
+ * Idempotent: a non-null transcript_text returns as-is. Returns { text, pageCount, truncated } or
+ * null when the kind is not extractable or its bytes are missing. PDFs delegate to ensurePdfText for
+ * their page structure and are read back as page text joined by blank lines.
  */
 export async function ensureAttachmentText(db, attachmentRow) {
   if (!attachmentRow) return null;
   if (attachmentRow.kind === 'pdf') {
     const doc = await ensurePdfText(db, attachmentRow);
-    return { text: attachmentRow.transcript_text ?? null, pageCount: doc?.totalPages ?? null };
+    if (!doc) return null;
+    const text = capText(doc.pages.join('\n\n'));
+    return { text, pageCount: doc.totalPages ?? null, truncated: text.endsWith(TEXT_TRUNCATED_MARK) };
   }
   if (!isTextExtractable(attachmentRow)) return null;
   if (attachmentRow.transcript_text != null) {
-    return { text: attachmentRow.transcript_text, pageCount: attachmentRow.page_count ?? null };
+    const text = attachmentRow.transcript_text;
+    return { text, pageCount: attachmentRow.page_count ?? null, truncated: text.endsWith(TEXT_TRUNCATED_MARK) };
   }
   const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
   if (!bytes || bytes.byteLength === 0) return null;
@@ -396,23 +550,24 @@ export async function ensureAttachmentText(db, attachmentRow) {
       const fflate = await import('fflate');
       text = extractOpenXmlText(bytes, attachmentRow.mime_type, fflate) || '';
     } else if (attachmentRow.mime_type === 'text/html' || attachmentRow.mime_type === 'image/svg+xml') {
-      text = stripHtmlToText(decodeUtf8(bytes));
+      text = stripHtmlToText(decodeText(bytes));
     } else {
-      text = decodeUtf8(bytes);
+      text = decodeText(bytes);
     }
   } catch {
     text = '';
   }
-  if (text.length > TEXT_CACHE_CAP) text = `${text.slice(0, TEXT_CACHE_CAP)}\n\n…(truncated)`;
+  text = capText(text);
 
   await db.query(`UPDATE attachments SET transcript_text = $1 WHERE id = $2`, [text, attachmentRow.id]);
-  return { text, pageCount: null };
+  return { text, pageCount: null, truncated: text.endsWith(TEXT_TRUNCATED_MARK) };
 }
 
 /**
- * Structured preview content for the in-house viewers: returns the extracted text plus
- * enough metadata for the drawer/modal to render. Raw HTML is returned separately so the
- * client can sandbox it. Capped like ensureAttachmentText.
+ * Structured preview content for the in-house viewers: the extracted text plus enough metadata for
+ * the drawer/modal to render. Raw HTML/SVG markup is returned as `textContent` with
+ * `isRawMarkup: true` so the client can sandbox it. Capped like ensureAttachmentText;
+ * `truncated` says when the viewer is showing only the start of the file.
  */
 export async function readAttachmentPreviewContent(db, attachmentRow) {
   if (!attachmentRow) return null;
@@ -424,18 +579,25 @@ export async function readAttachmentPreviewContent(db, attachmentRow) {
     byteLength: attachmentRow.byte_length,
     pageCount: attachmentRow.page_count ?? null,
   };
-  if (!isTextExtractable(attachmentRow)) return { ...base, textContent: null };
+  if (!isTextExtractable(attachmentRow)) return { ...base, textContent: null, truncated: false };
 
-  // For HTML/SVG previews the drawer wants the raw markup to sandbox; others want text.
-  const wantsRaw = ['text/html', 'image/svg+xml'].includes(attachmentRow.mime_type);
-  if (wantsRaw) {
+  if (isActiveContentMime(attachmentRow.mime_type)) {
     const bytes = await readRawAttachmentBytes(attachmentRow.r2_key, db);
-    const raw = bytes ? decodeUtf8(bytes) : '';
-    const capped = raw.length > TEXT_CACHE_CAP ? raw.slice(0, TEXT_CACHE_CAP) : raw;
-    return { ...base, textContent: capped, isRawMarkup: true };
+    const raw = bytes ? decodeText(bytes) : '';
+    return {
+      ...base,
+      textContent: raw.length > TEXT_CACHE_CAP ? raw.slice(0, TEXT_CACHE_CAP) : raw,
+      isRawMarkup: true,
+      truncated: raw.length > TEXT_CACHE_CAP,
+    };
   }
   const ensured = await ensureAttachmentText(db, attachmentRow);
-  return { ...base, textContent: ensured?.text ?? null };
+  return {
+    ...base,
+    pageCount: ensured?.pageCount ?? base.pageCount,
+    textContent: ensured?.text ?? null,
+    truncated: ensured?.truncated ?? false,
+  };
 }
 
 export function mapAttachmentRow(row, signedUrl = null) {

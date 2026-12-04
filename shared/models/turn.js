@@ -35,7 +35,8 @@ const STUDIO_TYPES = {
   wav: { kind: 'audio', mimeType: 'audio/wav', previewMode: 'inline', badge: 'WAV', label: 'Audio' },
   ogg: { kind: 'audio', mimeType: 'audio/ogg', previewMode: 'inline', badge: 'OGG', label: 'Audio' },
   aac: { kind: 'audio', mimeType: 'audio/aac', previewMode: 'inline', badge: 'AAC', label: 'Audio' },
-  webm: { kind: 'audio', mimeType: 'audio/webm', previewMode: 'inline', badge: 'WEBM', label: 'Audio' },
+  // .webm is ambiguous with video, so it never resolves by extension: only an audio/* type admits it.
+  webm: { kind: 'audio', mimeType: 'audio/webm', previewMode: 'inline', badge: 'WEBM', label: 'Audio', mimeOnly: true },
 };
 
 // Browsers sometimes lie or know nothing; map what they do report back onto the taxonomy above.
@@ -50,43 +51,93 @@ MIME_TO_EXT['audio/mp3'] = 'mp3';
 
 export const STUDIO_ATTACHMENT_ACCEPT = [
   ...new Set([
-    ...Object.keys(STUDIO_TYPES).map((ext) => `.${ext}`),
+    ...Object.entries(STUDIO_TYPES).filter(([, def]) => !def.mimeOnly).map(([ext]) => `.${ext}`),
     ...Object.keys(MIME_TO_EXT),
     'image/*',
     'audio/*',
   ]),
 ].join(',');
 
+// Extensions the House never carries, whatever the browser claims the type is: source code,
+// config dumps, executables and installers. (The browser's MIME for these is unreliable: some
+// platforms report many of them as text/plain.)
+const DENIED_EXTENSIONS = new Set([
+  'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'cs', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'swift',
+  'c', 'cc', 'cpp', 'h', 'hpp', 'php', 'pl', 'lua', 'sql', 'sh', 'bash', 'zsh', 'ps1', 'psm1', 'bat', 'cmd',
+  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'ini', 'env', 'xml',
+  'exe', 'msi', 'dll', 'com', 'scr', 'app', 'dmg', 'pkg', 'deb', 'rpm', 'apk', 'jar', 'iso',
+]);
+
+// Video containers. Live presence is WebRTC, so video files are out of scope. A voice note recorded
+// by a browser can legitimately arrive as .mp4 or .webm, so these pass only when the type says audio.
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'avi', 'mkv', 'wmv', 'flv', 'mpg', 'mpeg', 'webm', 'ogv', '3gp']);
+
+// Bytes a browser would execute or render as a document if served inline from the House's own
+// origin. These are always served as attachments (signed-read route, and R2 disposition).
+const ACTIVE_CONTENT_MIME = /^(text\/html|application\/xhtml\+xml|image\/svg\+xml|text\/xml|application\/xml)$/i;
+
+export function isActiveContentMime(mimeType = '') {
+  return ACTIVE_CONTENT_MIME.test(String(mimeType || '').split(';')[0].trim());
+}
+
 /**
- * Normalizes what a room may attach, with filename-extension fallback when the browser
- * reports an empty or generic `application/octet-stream` type (common on Windows for .md/.csv).
- * Returns null for anything outside the allowlist (video, code, config dumps, executables).
+ * Normalizes what a room may attach.
+ *
+ * The filename extension decides whenever the House knows it. The browser's MIME is a hint, not
+ * evidence: Windows reports .csv as application/vnd.ms-excel when Excel is installed, reports .md as
+ * nothing, and a hostile client can claim any type for any name. The stored kind and MIME therefore
+ * come from our own table. The reported MIME is used only when the extension is absent or unknown
+ * (clipboard images, voice notes, a .heic from a phone).
+ *
+ * Idempotent: resolving a result's own mimeType with the same name returns the same thing, so the
+ * client and the server can both run it. Returns null for anything outside the allowlist.
  */
 export function resolveStudioAttachmentType({ fileName = '', mimeType = '' } = {}) {
   const name = String(fileName || '');
-  const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+  const ext = name.includes('.') ? name.split('.').pop().trim().toLowerCase() : '';
   const rawMime = String(mimeType || '').trim().toLowerCase();
+  const baseMime = rawMime.split(';')[0].trim();
+  const generic = !baseMime || baseMime === 'application/octet-stream';
 
-  // Browser gave a real type: honor it only when the House knows it.
-  if (rawMime && rawMime !== 'application/octet-stream') {
-    const byMime = MIME_TO_EXT[rawMime];
-    if (byMime) return { ...STUDIO_TYPES[byMime], fileName: name };
-    if (rawMime.startsWith('image/') && rawMime !== 'image/svg+xml') {
-      // Any raster image the browser paints (bmp, tiff, heic, ...) travels as an image card;
-      // svg must carry the exact taxonomy entry because it is served with download disposition.
-      return { kind: 'image', mimeType: rawMime, previewMode: 'modal', badge: ext.toUpperCase() || 'IMG', label: 'Image', fileName: name };
-    }
-    if (rawMime.startsWith('audio/')) {
-      return { kind: 'audio', mimeType: rawMime, previewMode: 'inline', badge: ext.toUpperCase() || 'AUDIO', label: 'Audio', fileName: name };
-    }
-    return null;
-  }
+  if (DENIED_EXTENSIONS.has(ext)) return null;
+  if (VIDEO_EXTENSIONS.has(ext) && !baseMime.startsWith('audio/')) return null;
 
-  // No usable MIME: trust the extension.
+  // 1. A known extension wins.
   const byExt = STUDIO_TYPES[ext];
-  if (byExt) return { ...byExt, fileName: name };
+  if (byExt && !byExt.mimeOnly) return { ...byExt, fileName: name };
+
+  // 2. Otherwise, a type we recognise.
+  if (!generic) {
+    const byMime = MIME_TO_EXT[baseMime];
+    // Any raster image the browser paints (bmp, tiff, heic, ...) travels as an image card.
+    if (baseMime.startsWith('image/') && baseMime !== 'image/svg+xml' && !byMime) {
+      return { kind: 'image', mimeType: baseMime, previewMode: 'modal', badge: ext.toUpperCase().slice(0, 4) || 'IMG', label: 'Image', fileName: name };
+    }
+    if (baseMime.startsWith('audio/')) {
+      // Keep the full type, codecs included: the presigned PUT is locked to it.
+      return { kind: 'audio', mimeType: rawMime, previewMode: 'inline', badge: ext.toUpperCase().slice(0, 4) || 'AUDIO', label: 'Audio', fileName: name };
+    }
+    if (byMime) return { ...STUDIO_TYPES[byMime], fileName: name };
+  }
   return null;
 }
+
+/** Only markdown and plain text can flow into the composer as words. */
+export function canInsertKindIntoTurn(kind) {
+  return kind === 'markdown' || kind === 'text';
+}
+
+// Where an attachment card opens. Derived from `kind` alone: the resolver guarantees the stored kind
+// matches the extension, so there is one source of truth.
+const PREVIEW_MODE_BY_KIND = {
+  audio: 'inline',
+  image: 'modal',
+  pdf: 'modal',
+  csv: 'modal',
+  markdown: 'drawer',
+  text: 'drawer',
+  html: 'drawer',
+};
 
 export class Attachment {
   static props = [
@@ -135,15 +186,7 @@ export class Attachment {
 
   // Where this attachment opens when its card is clicked (see RoomTimeline).
   get previewMode() {
-    const ext = this.fileName?.split('.').pop()?.toLowerCase() ?? '';
-    const meta = STUDIO_TYPES[ext] ?? null;
-    if (this.kind === 'audio') return 'inline';
-    if (this.kind === 'image') return 'modal';
-    if (this.kind === 'pdf') return 'modal';
-    if (meta) return meta.previewMode;
-    if (this.kind === 'csv') return 'modal';
-    if (this.kind === 'markdown' || this.kind === 'text' || this.kind === 'html') return 'drawer';
-    return 'download';
+    return PREVIEW_MODE_BY_KIND[this.kind] ?? 'download';
   }
 
   get badgeLabel() {
@@ -154,13 +197,12 @@ export class Attachment {
   }
 
   get canOpenInNewTab() {
-    // HTML and SVG are always served with attachment disposition; the new-tab path is a download.
-    return !['html', 'svg'].includes(this.fileName?.split('.').pop()?.toLowerCase() ?? '');
+    // HTML and SVG are always served with attachment disposition; the new-tab path would be a download.
+    return !isActiveContentMime(this.mimeType);
   }
 
-  // Only markdown and plain text can flow into the composer as words.
   get canInsertIntoTurn() {
-    return ['markdown', 'text'].includes(this.kind);
+    return canInsertKindIntoTurn(this.kind);
   }
 
   get def() {
